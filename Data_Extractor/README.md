@@ -31,22 +31,22 @@ A unified **FastAPI + PostgreSQL** web application combining **Data-Extractor** 
    - Single-page web UI served at `/` (`static/index.html`, `static/css/style.css`, `static/js/app.js`).
    - Displays live PostgreSQL health (`GET /api/health`), accepts one or more listing URLs plus a plain-English extraction instruction and optional topic filter toggle, streams live NDJSON progress separately for **Phase A (Extraction & DB Insert)** and **Phase B (Detail Enrichment)**, renders stored PostgreSQL rows, and exports combined or per-event ZIP reports.
 
-2. **Data-Extractor Module (`extractor_app/data_extractor/`)**:
+2. **Data-Extractor Module (`app/data_extractor/`)**:
    - **URL & Instruction Processing**: Cleans and validates multiline/comma-separated URLs (`url_handler.py`) and builds a typed extraction plan with optional topic-keyword detection (`instruction_parser.py`, `synonyms.py`).
    - **Hybrid Fetching (`fetcher.py`)**: Uses an SSRF-safe `httpx` fast-path and automatically switches to a shared headless **Playwright Chromium** instance for JS-heavy pages (including `lu.ma` / `luma.com`, Eventbrite, Meetup, and SPA shells), supporting infinite scrolling, "Load More" button clicks, filter tabs, and XHR/fetch JSON payload capture.
    - **Multi-Strategy Extraction (`extractor.py`)**: Extracts structured events using JSON-LD, embedded/XHR JSON, repeated DOM cards (`field_detectors.py`), heading sections, label rules, and HTML tables. Also discovers calendar links (`extract_calendars_from_html`), saves them to `calenders`, and crawls stored calendar URLs (`extract_events_from_stored_calendars`).
    - **Normalization & Deduplication (`date_utils.py`, `region_utils.py`, `service.py`)**: Standardizes dates, 24h times, hosts, and inferred regions; deduplicates canonical links (`lu.ma` ↔ `luma.com` aliasing and tracking-parameter stripping); optionally filters by topic; and batch-upserts into PostgreSQL without advancing sequence IDs on duplicates.
 
-3. **Record-Exporter Module (`extractor_app/record_exporter/`)**:
+3. **Record-Exporter Module (`app/record_exporter/`)**:
    - **Concurrent Enrichment (`page_scraper.py`, `service.py`)**: Queries PostgreSQL for rows with valid `registration_link` values and missing/incomplete `event_information`, fetches detail pages concurrently (`httpx` + shared Playwright fallback + per-host rate limiting and `429` backoff), extracts clean structured sections, and updates `event_information` **in place** by `id` (never creating duplicate rows).
-   - **Multi-Format Exports (`exporters/`, `zip_builder.py`)**: Generates **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSON (`.json`)**, and Unicode-safe **PDF (`.pdf`)** using bundled DejaVu Sans fonts (`extractor_app/assets/fonts/`). Supports **Combined Summary** mode (multi-sheet Excel by date, flat CSV/JSON, multi-page PDF) and **Per-Event ZIP** mode (`individual`), with spreadsheet formula-injection sanitization (`=`, `+`, `-`, `@`). Maximum `500` records per export (`MAX_RECORDS_PER_EXPORT`).
+   - **Multi-Format Exports (`exporters/`, `zip_builder.py`)**: Generates **Excel (`.xlsx`)**, **CSV (`.csv`)**, **JSON (`.json`)**, and Unicode-safe **PDF (`.pdf`)** using bundled DejaVu Sans fonts (`app/assets/fonts/`). Supports **Combined Summary** mode (multi-sheet Excel by date, flat CSV/JSON, multi-page PDF) and **Per-Event ZIP** mode (`individual`), with spreadsheet formula-injection sanitization (`=`, `+`, `-`, `@`). Maximum `500` records per export (`MAX_RECORDS_PER_EXPORT`).
 
-4. **Shared PostgreSQL Layer (`extractor_app/db/`, `migrations/`)**:
+4. **Shared PostgreSQL Layer (`app/db/`, `migrations/`)**:
    - Thread-safe `psycopg2.pool.ThreadedConnectionPool` (`connection.py`) with automatic database creation (`ensure_database_exists`), transactional context managers, and password redaction.
    - Versioned SQL migration runner (`migrations.py`) tracking applied scripts in `schema_migrations`.
    - Gapless ID sequence alignment and duplicate-safe upserts (`repository.py`).
 
-5. **Security & Logging (`extractor_app/utils/`)**:
+5. **Security & Logging (`app/utils/`)**:
    - **SSRF Guard (`url_safety.py`)**: Restricts outbound scraping to `http`/`https` public endpoints; blocks `localhost`, `.local`/`.internal`/`.arpa` hostnames, loopback/private/link-local IPs, and unsafe redirects/DNS targets.
    - **Secret-Redacting Logger (`logger.py`)**: Strips `DB_PASSWORD` from all log messages before writing to stdout.
 
@@ -66,7 +66,7 @@ Data_Extractor/
 │   ├── index.html                  # Unified Web UI
 │   ├── css/style.css               # UI styles
 │   └── js/app.js                   # NDJSON streaming & export client
-└── extractor_app/
+└── app/
     ├── main.py                     # FastAPI app, lifespan migrations, static & API mounts
     ├── config.py                   # .env loader & runtime settings
     ├── schemas.py                  # Pydantic API & page detail schemas
@@ -82,7 +82,7 @@ Data_Extractor/
 
 ## Database Schema
 
-Managed by `migrations/001_create_events_table.sql` and `extractor_app/db/migrations.py`:
+Managed by `migrations/001_create_events_table.sql` and `app/db/migrations.py`:
 
 - **`events`**:
   - `id` (`SERIAL PRIMARY KEY`)
@@ -154,20 +154,22 @@ python3 --version
 Move the entire `Data_Extractor` folder (or `git clone` the repository) onto the target machine.
 Make sure you **do not** copy a `.venv/` folder from another OS/machine — always create a fresh virtual environment on the target system. If copying `.env`, verify the credentials match the target system's PostgreSQL instance.
 
-Open a terminal and change into the **project root directory** (the folder containing `run.py`, `requirements.txt`, and `extractor_app/`):
+Open a terminal and change into the **project root directory** (the folder containing `run.py`, `requirements.txt`, and `app/`):
 
 ```powershell
 cd path\to\Data_Extractor
 ```
 
-> **Important:** Always run commands from the project root directory (`Data_Extractor/`) so Python resolves `extractor_app.*`, `.env`, `migrations/`, and `static/` correctly.
+> **Important:** Always run commands from the project root directory (`Data_Extractor/`) so Python resolves `app.*`, `.env`, `migrations/`, and `static/` correctly.
 
 ---
 
 ### 3. Create & Activate a Virtual Environment
 
 #### Windows (PowerShell)
-
+---Deactivate and remove the current .venv:powershell :
+deactivate
+Remove-Item -Recurse -Force .venv
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -233,8 +235,8 @@ python -m playwright install chromium --with-deps
      ```
 
 2. **Database Permissions & Password Requirement**:
-   - `extractor_app/config.py` requires **non-empty** values for `DB_HOST`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Trust-auth with an empty `DB_PASSWORD` is rejected by `validate_db_config()`.
-   - On first run, `extractor_app/db/connection.py` (`ensure_database_exists()`) connects to the `postgres` maintenance database and automatically creates `DB_NAME` if it does not already exist.
+   - `app/config.py` requires **non-empty** values for `DB_HOST`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD`. Trust-auth with an empty `DB_PASSWORD` is rejected by `validate_db_config()`.
+   - On first run, `app/db/connection.py` (`ensure_database_exists()`) connects to the `postgres` maintenance database and automatically creates `DB_NAME` if it does not already exist.
    - Therefore, your `DB_USER` needs permission to connect to `postgres` and create databases (`CREATEDB` or superuser, e.g., `postgres`).
    - If you use a restricted/managed PostgreSQL host where `CREATE DATABASE` is disabled, pre-create the target database manually in PostgreSQL first, then point `DB_NAME` to it in `.env`.
    - **Note on default `DB_NAME`**: `.env.example` defaults `DB_NAME` to `popular events in san francisco`. The application handles spaces safely via quoted identifiers, or you may set a simpler name such as `DB_NAME=event_extractor`. If querying manually in `psql`, quote names with spaces:
@@ -282,7 +284,7 @@ DB_PASSWORD=your_actual_postgres_password
 Run the migration CLI before starting the server to confirm PostgreSQL credentials, create the database (if missing), and apply `migrations/001_create_events_table.sql`:
 
 ```powershell
-python -m extractor_app.db.migrations
+python -m app.db.migrations
 ```
 
 Expected output:
@@ -307,19 +309,11 @@ Alternative direct Uvicorn invocations:
 
 ```powershell
 # Custom port or local-only bind
-uvicorn extractor_app.main:app --host 127.0.0.1 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 # Development mode with auto-reload
-uvicorn extractor_app.main:app --host 127.0.0.1 --port 8000 --reload
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
-
-To run **AskPG** and **Data_Extractor** together from `D:\g` (with the shared `D:\g\.venv` activated):
-
-```powershell
-python gateway.py
-```
-
-Then open `http://localhost:8000/data-extractor/` and `http://localhost:8000/askpg/`.
 
 Expected startup log output:
 
@@ -370,7 +364,7 @@ curl -X POST http://localhost:8000/api/export/xlsx \
 
 ## Configuration Reference
 
-All settings are read in `extractor_app/config.py` from environment variables or `.env`:
+All settings are read in `app/config.py` from environment variables or `.env`:
 
 | Variable | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -395,11 +389,11 @@ All settings are read in `extractor_app/config.py` from environment variables or
   Confirm PostgreSQL is running, `DB_HOST`/`DB_PORT` are reachable, credentials are valid, and `DB_USER` has access to the `postgres` DB + `CREATEDB` privilege (or create the database manually beforehand).
 - **Playwright fails with `Executable doesn't exist` or missing shared library errors**:
   Run `python -m playwright install chromium` inside the active virtual environment. On Linux, run `python -m playwright install chromium --with-deps`.
-- **`ModuleNotFoundError: No module named 'extractor_app'`**:
+- **`ModuleNotFoundError: No module named 'app'`**:
   Run commands from the `Data_Extractor/` project root directory using the `.venv` Python interpreter.
 - **Port `8000` already in use**:
   Set `APP_PORT=8001` in `.env` (or pass `--port 8001` to `uvicorn`) and open `http://localhost:8001`.
 - **Accessing from another device on the same network**:
   Keep `APP_HOST=0.0.0.0`, open TCP port `8000` (or `APP_PORT`) in the host firewall, and browse to `http://<host-machine-ip>:8000`.
 - **URL rejected with `Blocked URL` / SSRF error**:
-  `extractor_app/utils/url_safety.py` intentionally blocks non-HTTP(S) URLs, `localhost`, `.local`/`.internal` domains, and private/loopback IP addresses. Only public `http://` or `https://` URLs are allowed.
+  `app/utils/url_safety.py` intentionally blocks non-HTTP(S) URLs, `localhost`, `.local`/`.internal` domains, and private/loopback IP addresses. Only public `http://` or `https://` URLs are allowed.

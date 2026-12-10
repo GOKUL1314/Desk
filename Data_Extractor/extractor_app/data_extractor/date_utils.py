@@ -81,24 +81,26 @@ def parse_date_label(raw_label: str, reference_date: Optional[datetime.date] = N
 
     # 2. Check for month name and day number (e.g. "Dec 3", "3 Dec", "December 24", "Nov 26")
     # Matches "Dec 3" or "Dec 03"
-    match_month_first = re.search(r"\b([a-zA-Z]{3,9})\s+(\d{1,2})\b", cleaned)
+    match_month_first = re.search(r"\b([a-zA-Z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?", cleaned)
     # Matches "3 Dec" or "26 Nov"
-    match_day_first = re.search(r"\b(\d{1,2})\s+([a-zA-Z]{3,9})\b", cleaned)
+    match_day_first = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-zA-Z]{3,9})\b(?:,?\s+(\d{4})\b)?", cleaned)
 
-    month_name, day_str = None, None
+    month_name, day_str, explicit_year = None, None, None
     if match_month_first and match_month_first.group(1).lower() in MONTH_MAP:
         month_name = match_month_first.group(1).lower()
         day_str = match_month_first.group(2)
+        explicit_year = match_month_first.group(3)
     elif match_day_first and match_day_first.group(2).lower() in MONTH_MAP:
         month_name = match_day_first.group(2).lower()
         day_str = match_day_first.group(1)
+        explicit_year = match_day_first.group(3)
 
     if month_name and day_str:
         month = MONTH_MAP[month_name]
         day = int(day_str)
         # Determine year: if target month is before current month, assume next year
-        year = base.year
-        if month < base.month or (month == base.month and day < base.day):
+        year = int(explicit_year) if explicit_year else base.year
+        if not explicit_year and (month < base.month or (month == base.month and day < base.day)):
             # If the event is in January/February and we are in November/December, rollover to next year
             if base.month >= 10 and month <= 3:
                 year += 1
@@ -110,7 +112,7 @@ def parse_date_label(raw_label: str, reference_date: Optional[datetime.date] = N
 
     # 3. Check for standalone weekday name (e.g. "Tuesday", "Thursday")
     for w_name, w_idx in WEEKDAY_MAP.items():
-        if re.search(rf"\b{w_name}\b", lower):
+        if re.fullmatch(rf"(?:date:\s*)?{w_name}", lower):
             days_ahead = (w_idx - base.weekday()) % 7
             target = base + datetime.timedelta(days=days_ahead)
             return target.strftime("%d-%m-%Y")

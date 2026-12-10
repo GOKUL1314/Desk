@@ -7,18 +7,18 @@ from typing import Dict, List, Optional
 from urllib.parse import urljoin
 from bs4 import Tag
 
+from extractor_app.data_extractor.event_identity import is_event_name, resolve_event_detail_link
+
 # Regex patterns for field detection
 DATE_PATTERNS = [
-    # Relative terms
-    r"\b(?:today|tomorrow|yesterday)\b",
-    # Weekdays
-    r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)\b",
     # Month Day (e.g. Nov 24, November 24, 24 Nov, 24 November, Nov 24, 2026)
     r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b",
     r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+\d{4})?\b",
     # Numeric dates (YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY)
     r"\b\d{4}-\d{1,2}-\d{1,2}\b",
     r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b",
+    r"^(?:today|tomorrow|yesterday)\b",
+    r"^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)$",
 ]
 
 TIME_PATTERNS = [
@@ -219,7 +219,7 @@ def extract_fields_from_dom_node(
     Extracts structured fields from an HTML container element using heuristic rules.
     
     Rules applied:
-    - Link: First anchor link with an href.
+    - Link: Registration or detail anchor, excluding auxiliary actions.
     - Name: Anchor aria-label, heading tag (h1-h6), or first prominent link text.
     - Host: Line starting with 'By', or element with host/company in class.
     - Date: Extracted date token or inherited section date heading.
@@ -233,18 +233,29 @@ def extract_fields_from_dom_node(
 
     # 1. Link & Name from <a> tags
     chosen_link: Optional[Tag] = None
-    links = node.find_all("a", href=True)
+    anchors = [node] if node.name == "a" and node.get("href") else node.find_all("a", href=True)
+    links = [
+        anchor for anchor in anchors
+        if not anchor.has_attr("download") and not anchor.get("type", "").lower().startswith("text/calendar")
+        and not anchor.find_parent("nav")
+        and resolve_event_detail_link(anchor["href"], base_url, anchor.get("aria-label") or anchor.get_text(" ", strip=True),
+                                      anchor.get("title") or "")
+    ]
     if links:
-        # Prefer action link: Apply, Register, Details, etc., or specific item path
+        # Prefer an explicit registration action before a general detail link.
         for lk in links:
-            txt_lower = lk.get_text(strip=True).lower()
-            href_lower = lk["href"].lower()
-            if any(k in txt_lower for k in ("apply", "register", "rsvp", "details", "view", "ticket")):
+            text = (lk.get("aria-label") or lk.get_text(" ", strip=True)).lower()
+            if re.match(r"^(register\b|rsvp\b|get tickets?\b|buy tickets?\b|book now\b|apply\b)", text):
                 chosen_link = lk
                 break
-            if any(k in href_lower for k in ("/jobs/", "/job/", "/event/", "/events/", "/p/", "/item")):
-                chosen_link = lk
-                break
+        action_link = chosen_link
+
+        if not chosen_link:
+            chosen_link = next((anchor for anchor in links if anchor.find_parent(["h1", "h2", "h3", "h4", "h5", "h6"])), None)
+        if not chosen_link:
+            chosen_link = next((lk for lk in links if any(
+                k in lk["href"].lower() for k in ("/jobs/", "/job/", "/event/", "/events/", "/p/", "/item")
+            )), None)
 
         # If not matched, filter out generic home / site / sponsor links
         if not chosen_link:
@@ -262,24 +273,26 @@ def extract_fields_from_dom_node(
 
         # Name heuristic: aria-label on anchor is often the cleanest full title
         aria_label = chosen_link.get("aria-label", "").strip()
-        if aria_label and len(aria_label) > 2:
+        if len(aria_label) > 2 and is_event_name(aria_label) and chosen_link is not action_link:
             extracted["Name"] = aria_label
 
     # If Name not found from aria-label, check headings (h1..h6)
     if "Name" not in extracted:
         heading = node.find(["h1", "h2", "h3", "h4", "h5", "h6"])
-        if heading and heading.get_text(strip=True):
+        if heading and is_event_name(heading.get_text(" ", strip=True)):
             extracted["Name"] = heading.get_text(strip=True)
 
     # If Name still not found, check elements with title/name class
     if "Name" not in extracted:
         title_tag = node.find(class_=lambda c: c and any(k in str(c).lower() for k in ("title", "headline", "name")))
-        if title_tag and title_tag.get_text(strip=True):
+        if title_tag and is_event_name(title_tag.get_text(" ", strip=True)):
             extracted["Name"] = title_tag.get_text(strip=True)
 
     # Fallback Name: chosen link text
-    if "Name" not in extracted and chosen_link and chosen_link.get_text(strip=True):
-        extracted["Name"] = chosen_link.get_text(strip=True)
+    if "Name" not in extracted and chosen_link and chosen_link is not action_link:
+        label = chosen_link.get_text(" ", strip=True)
+        if is_event_name(label):
+            extracted["Name"] = label
 
     # 2. Check for explicit class tags for company/host or location
     company_tag = node.find(class_=lambda c: c and any(k in str(c).lower() for k in ("company", "host", "organizer", "author")))
@@ -306,9 +319,14 @@ def extract_fields_from_dom_node(
     if reg_status:
         extracted["Registration_status"] = reg_status
 
-    short_candidates_for_location: List[str] = []
-
     for line in lines:
+        if line == extracted.get("Name"):
+            continue
+        if "Location" not in extracted:
+            venue = re.fullmatch(r"(?:Location|Venue|Address):\s*(.+)", line, re.I)
+            if venue:
+                extracted["Location"] = venue.group(1)
+                continue
         # Check for Host with "By "
         if "Host" not in extracted:
             host_candidate = detect_host(line)
@@ -350,23 +368,6 @@ def extract_fields_from_dom_node(
             if com:
                 extracted["Comments"] = com
                 continue
-
-        # Candidate for Location or secondary info (short lines, not the title)
-        if len(line) <= 60 and line != extracted.get("Name"):
-            short_candidates_for_location.append(line)
-
-    # If Location not set from class, assign last short text line
-    if "Location" not in extracted and short_candidates_for_location:
-        # Filter out anything that matches time, date, host, points, comments, or status/price badges
-        valid_locs = [
-            c for c in short_candidates_for_location
-            if not detect_time(c) and not detect_date(c) and not detect_host(c)
-            and not detect_points(c) and not detect_comments(c)
-            and not detect_registration_status(c)
-            and c != extracted.get("Host")
-        ]
-        if valid_locs:
-            extracted["Location"] = valid_locs[-1]
 
     # If Date still missing, inherit from parent section date heading
     if "Date" not in extracted and inherited_date:

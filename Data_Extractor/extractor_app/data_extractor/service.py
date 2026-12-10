@@ -7,6 +7,8 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from extractor_app.config import MAX_LISTING_PAGES
+
 from extractor_app.data_extractor.classifier import classify_site
 from extractor_app.data_extractor.date_utils import (
     standardize_row_dates,
@@ -14,7 +16,14 @@ from extractor_app.data_extractor.date_utils import (
     standardize_row_times,
 )
 from extractor_app.data_extractor.extractor import extract_calendars_from_html, extract_rows_from_text
-from extractor_app.data_extractor.fetcher import fetch_pages_batch
+from extractor_app.data_extractor.event_identity import event_name_key, event_url_key
+from extractor_app.data_extractor.fetcher import (
+    fetch_http_pages,
+    fetch_pages_batch,
+    listing_needs_rendering,
+    next_listing_page,
+    render_pages,
+)
 from extractor_app.data_extractor.instruction_parser import build_unified_event_plan
 from extractor_app.data_extractor.region_utils import (
     infer_region_from_instruction,
@@ -27,10 +36,12 @@ from extractor_app.data_extractor.synonyms import TOPIC_KEYWORDS
 from extractor_app.data_extractor.url_handler import clean_url, explain_invalid_urls, process_url_input
 from extractor_app.db.repository import (
     _is_incomplete_event_information,
+    _to_db_date,
     get_events_by_ids,
     insert_calenders_batch,
     insert_events_batch,
     list_calenders,
+    same_event_occurrence,
 )
 from extractor_app.utils.logger import logger
 
@@ -69,32 +80,71 @@ def _strip_tracking_params(url: str) -> str:
 
 
 def _canonical_event_link_key(url: str) -> str:
-    cleaned = _strip_tracking_params(url).rstrip("/")
-    cleaned = re.sub(r"^http://", "https://", cleaned, flags=re.IGNORECASE)
+    cleaned = event_url_key(_strip_tracking_params(url))
     return re.sub(
         r"^https://(?:www\.)?lu\.ma/",
         "https://luma.com/",
-        cleaned.lower(),
+        cleaned,
     )
 
 
-def deduplicate_rows_by_link(rows: List[Row], link_column: str = "Registration Link") -> Tuple[List[Row], int]:
+def _is_http_link(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+    except ValueError:
+        return False
+
+
+def deduplicate_rows_by_link(
+    rows: List[Row], link_column: str = "Registration Link", plan: Optional[ExtractionPlan] = None,
+) -> Tuple[List[Row], int]:
     """Deduplicates extracted Row objects based on their primary item link."""
     unique_rows: List[Row] = []
-    seen_links: set[str] = set()
-    dup_count = 0
+    by_link: Dict[str, int] = {}
+    by_name: Dict[str, List[int]] = {}
 
     for row in rows:
         link_val = _clean_nullable(row.data.get(link_column)) or _clean_nullable(row.data.get("Link"))
-        if link_val:
-            normalized = _canonical_event_link_key(link_val)
-            if normalized in seen_links:
-                dup_count += 1
-                continue
-            seen_links.add(normalized)
-        unique_rows.append(row)
+        key = _canonical_event_link_key(link_val) if link_val and _is_http_link(link_val) else ""
+        index = by_link.get(key)
+        if plan is not None and plan.target_section != "calendars":
+            record = map_row_to_db_record(row, plan)
+            name = event_name_key(record["event_name"])
+            date = _to_db_date(record["event_date"])
+            if index is None and name:
+                matches = [
+                    i for i in by_name.get(name, [])
+                    if same_event_occurrence(map_row_to_db_record(unique_rows[i], plan), record)
+                    or (unique_rows[i].source_url == row.source_url
+                        and (not date or _to_db_date(map_row_to_db_record(unique_rows[i], plan)["event_date"]) in (None, date))
+                        and set(unique_rows[i].data.get("__event_identifiers__", [])).intersection(
+                            row.data.get("__event_identifiers__", [])
+                        ))
+                ]
+                if len(matches) == 1:
+                    index = matches[0]
+            if index is None and name:
+                by_name.setdefault(name, []).append(len(unique_rows))
+        if index is None:
+            if key:
+                by_link[key] = len(unique_rows)
+            unique_rows.append(row)
+            continue
+        if key:
+            by_link[key] = index
+        if plan is not None:
+            previous = unique_rows[index]
+            if plan.target_section != "calendars" and (
+                _listing_row_quality(row, plan), row.data.get("__link_priority__", 1)
+            ) > (_listing_row_quality(previous, plan), previous.data.get("__link_priority__", 1)):
+                previous, row = row, previous
+            for field, value in row.data.items():
+                if _clean_nullable(previous.data.get(field)) is None and _clean_nullable(value) is not None:
+                    previous.data[field] = value
+            unique_rows[index] = previous
 
-    return unique_rows, dup_count
+    return unique_rows, len(rows) - len(unique_rows)
 
 
 def _select_item_name_column(plan: ExtractionPlan) -> Optional[str]:
@@ -157,10 +207,10 @@ def map_row_to_db_record(
         or by_lower.get("registration link")
         or by_lower.get("link")
     )
-    if reg_link:
+    if reg_link and _is_http_link(reg_link):
         reg_link = _strip_tracking_params(reg_link)
-        if reg_link.endswith("/") and len(reg_link) > 10:
-            reg_link = reg_link.rstrip("/")
+    else:
+        reg_link = None
 
     location_val = by_role.get("Location") or by_lower.get("location")
     source_website = by_role.get("Source Website") or _clean_nullable(row.source_url)
@@ -211,6 +261,60 @@ def _primary_link_column(plan: ExtractionPlan) -> str:
         if c.canonical_role == "Link" or c.name == "Link":
             return c.name
     return "Registration Link"
+
+
+def _listing_row_quality(row: Row, plan: ExtractionPlan) -> int:
+    record = map_row_to_db_record(row, plan)
+    return sum((
+        bool(record["event_name"]),
+        _to_db_date(record["event_date"]) is not None,
+        bool(record["registration_link"]),
+    ))
+
+
+def _extract_listing_pages(
+    urls: List[str], plan: ExtractionPlan, manual_selectors: Optional[Dict[str, str]],
+    force_render: bool = False,
+    paginate_api: bool = False,
+) -> Tuple[Dict[str, List[Tuple[str, List[Row], str, Dict[str, Any]]]], Dict[str, str]]:
+    """Parse HTTP responses first, then retry weak listings using shared Chromium."""
+    pages: Dict[str, List[Tuple[str, List[Row], str, Dict[str, Any]]]] = {url: [] for url in urls}
+    errors: Dict[str, str] = {}
+    retry_urls: List[str] = []
+
+    def parse(url: str, response: Tuple[bool, str]) -> bool:
+        ok, html = response
+        if not ok:
+            errors[url] = html
+            return True
+        try:
+            rows, strategy, diagnostics = extract_rows_from_text(
+                html, url, plan, manual_selectors=manual_selectors, page_url=_parse_fetch_metadata(html).get("final_url"),
+            )
+            _normalize_extracted_rows(rows, plan)
+            pages[url].append((html, rows, strategy, diagnostics))
+            return not rows or (
+                plan.target_section != "calendars" and any(_listing_row_quality(row, plan) < 3 for row in rows)
+            )
+        except Exception as exc:
+            errors[url] = str(exc)
+            logger.warning("Error extracting listing %s: %s", url, exc)
+            if not pages[url]:
+                pages[url].append((html, [], "None", {}))
+            return True
+
+    for url, response in fetch_http_pages(urls).items():
+        weak = parse(url, response)
+        ok, content = response
+        if not ok and content.startswith("Blocked URL:"):
+            continue
+        if force_render or weak or listing_needs_rendering(url, content):
+            retry_urls.append(url)
+
+    for url, response in render_pages(retry_urls, paginate_api=paginate_api).items():
+        parse(url, response)
+
+    return pages, errors
 
 
 def _merge_unique_ids(first: List[int], second: List[int]) -> List[int]:
@@ -367,13 +471,12 @@ def finalize_calendar_summary_after_enrichment(
             if not _is_incomplete_event_information(row.get("event_information")):
                 completed_backfill_ids.add(int(row["id"]))
 
-    failure_by_url_key: Dict[str, Dict[str, str]] = {}
+    failure_by_id: Dict[int, Dict[str, str]] = {}
     for fail in failures:
         f_url = str(fail.get("url") or "").strip()
-        f_key = _canonical_event_link_key(f_url)
-        if f_key:
-            failure_by_url_key[f_key] = {
-                "event_name": str(fail.get("name") or f_url),
+        if fail.get("id") is not None:
+            failure_by_id[int(fail["id"])] = {
+                "event_name": str(fail.get("name") or f_url or "(unknown)"),
                 "registration_link": f_url,
                 "reason": "detail_enrichment_failed",
                 "error": str(fail.get("error") or "detail scrape failed"),
@@ -396,14 +499,13 @@ def finalize_calendar_summary_after_enrichment(
 
         existing_failures = list(copy_item.get("failed_events") or [])
         seen_fail_keys = {
-            (_canonical_event_link_key(str(fe.get("registration_link") or fe.get("url") or "")), str(fe.get("error") or ""))
+            (str(fe.get("event_name") or ""), str(fe.get("registration_link") or fe.get("url") or ""), str(fe.get("error") or ""))
             for fe in existing_failures
         }
-        for target_url in (item.get("target_url_by_id") or {}).values():
-            t_key = _canonical_event_link_key(str(target_url))
-            matched_fail = failure_by_url_key.get(t_key)
+        for event_id in item.get("enrichment_target_ids") or []:
+            matched_fail = failure_by_id.get(int(event_id))
             if matched_fail:
-                sig = (t_key, matched_fail["error"])
+                sig = (matched_fail["event_name"], matched_fail["registration_link"], matched_fail["error"])
                 if sig not in seen_fail_keys:
                     seen_fail_keys.add(sig)
                     existing_failures.append(matched_fail)
@@ -531,7 +633,9 @@ def extract_events_from_stored_calendars(
                 resolve_event_region(source_url=cal_url, html=content_or_err, instruction=instruction)
                 or region_fallback
             )
-            extracted, strategy_used, diag = extract_rows_from_text(content_or_err, cal_url, cal_plan)
+            extracted, strategy_used, diag = extract_rows_from_text(
+                content_or_err, cal_url, cal_plan, page_url=fetch_meta.get("final_url"),
+            )
         except Exception as exc:
             unreachable_count += 1
             logger.warning("Error extracting events from calendar %s: %s", cal_url, exc)
@@ -734,7 +838,7 @@ def extract_and_store_events(
     plan = build_unified_event_plan(instruction)
 
     emit(f"Fetching {len(urls)} listing website(s)...", 0.20)
-    fetched_map = fetch_pages_batch(urls)
+    listing_pages, listing_errors = _extract_listing_pages(urls, plan, manual_selectors, paginate_api=True)
 
     site_results: List[Result] = []
     all_rows: List[Row] = []
@@ -742,6 +846,8 @@ def extract_and_store_events(
     seen_calendar_keys: set[str] = set()
     site_region_map: Dict[str, Optional[str]] = {}
     total_sites = len(urls)
+    link_column = _primary_link_column(plan)
+    dropped_duplicates = 0
 
     def _collect_calendar(cal_name_raw: Any, cal_link_raw: Any) -> None:
         cal_name = _clean_nullable(cal_name_raw)
@@ -757,8 +863,9 @@ def extract_and_store_events(
         all_calendars.append({"calender_name": cal_name, "calender_link": cal_link})
 
     for idx, url in enumerate(urls, start=1):
-        ok, content_or_err = fetched_map.get(url, (False, "Fetch skipped"))
-        if not ok:
+        pages = listing_pages[url]
+        if not pages:
+            content_or_err = listing_errors.get(url, "Fetch skipped")
             site_info = SiteInfo(url=url, site_type="unknown", reason=f"Fetch failed: {content_or_err}")
             res = Result(site_info=site_info, status="failed", rows=[], error_message=content_or_err)
             site_results.append(res)
@@ -769,29 +876,89 @@ def extract_and_store_events(
             )
             continue
 
-        site_region_map[url] = resolve_event_region(
-            source_url=url,
-            html=content_or_err,
-            instruction=instruction,
-        )
-        for cal in extract_calendars_from_html(content_or_err, url):
-            _collect_calendar(cal.get("calender_name"), cal.get("calender_link"))
-
-        site_info = classify_site(url, content_or_err)
-        extracted, strategy_used, diagnostics = extract_rows_from_text(
-            content_or_err,
-            url,
-            plan,
-            manual_selectors=manual_selectors,
-        )
+        site_rows: List[Row] = []
+        visited = {url}
+        seen_page_records: set[frozenset[tuple[str, ...]]] = set()
+        html_pages = 0
+        api_pages = 0
+        stop_reasons: List[str] = []
+        found_calendars = False
+        page_url = url
+        content = pages[-1][0]
+        strategy_used = pages[-1][2]
+        diagnostics = pages[-1][3]
+        try:
+            site_info = classify_site(url, content)
+            site_region_map[url] = resolve_event_region(source_url=url, html=content, instruction=instruction)
+            while pages:
+                site_region_map.setdefault(page_url, site_region_map[url])
+                next_url = None
+                # HTTP and Chromium are two views of one HTML page.
+                page_records = frozenset(
+                    tuple(str(row.data.get(key) or "") for key in (link_column, "Name", "Date", "Time"))
+                    for _, rows, _, _ in pages for row in rows
+                )
+                if page_records and page_records in seen_page_records:
+                    stop_reasons.append("repeated_html_response")
+                    break
+                if page_records:
+                    seen_page_records.add(page_records)
+                html_pages += 1
+                for html, rows, strategy, diag in reversed(pages):
+                    site_rows.extend(rows)
+                    if rows and not diagnostics.get("column_sources"):
+                        strategy_used, diagnostics = strategy, diag
+                    for cal in extract_calendars_from_html(html, page_url):
+                        _collect_calendar(cal.get("calender_name"), cal.get("calender_link"))
+                        found_calendars = True
+                    metadata = _parse_fetch_metadata(html)
+                    api_report = metadata.get("api_pagination") or {}
+                    api_pages += api_report.get("pages_fetched", 0)
+                    stop_reasons.extend(api_report.get("stop_reasons", []))
+                    final_url = metadata.get("final_url") or page_url
+                    next_url = next_url or next_listing_page(html, final_url)
+                if not next_url:
+                    break
+                if next_url in visited:
+                    stop_reasons.append("repeated_html_url")
+                    break
+                if html_pages >= MAX_LISTING_PAGES:
+                    stop_reasons.append("html_page_limit")
+                    break
+                visited.add(next_url)
+                page_url = next_url
+                next_pages, next_errors = _extract_listing_pages([page_url], plan, manual_selectors, paginate_api=True)
+                pages = next_pages[page_url]
+                if not pages:
+                    stop_reasons.append("html_page_fetch_failed")
+                    logger.warning("Could not extract next page %s: %s", page_url, next_errors.get(page_url))
+        except Exception as exc:
+            stop_reasons.append("listing_processing_error")
+            logger.warning("Error processing listing %s: %s", url, exc)
+            site_info = SiteInfo(url=url, site_type="unknown", reason=str(exc))
+            listing_errors[url] = str(exc)
+        extracted, page_duplicates = deduplicate_rows_by_link(site_rows, link_column, plan)
+        dropped_duplicates += page_duplicates
+        stop_reasons = list(dict.fromkeys(stop_reasons))
+        diagnostics = {**diagnostics, "pagination": {
+            "html_pages": html_pages, "api_pages": api_pages, "records_extracted": len(extracted),
+            "completed": not stop_reasons, "stop_reasons": stop_reasons,
+        }}
+        pagination_status = ("stopped early (" + ", ".join(reason.replace("_", " ") for reason in stop_reasons) + ")"
+                             if stop_reasons else "complete")
+        listing_message = (f"Extracted {len(extracted)} event(s) from {url} across {html_pages} HTML page(s) "
+                           f"and {api_pages} API page(s). Pagination {pagination_status}.")
+        logger.info(listing_message)
         if plan.target_section == "calendars":
             for cal_row in extracted:
                 _collect_calendar(
                     cal_row.data.get("Calendar Name") or cal_row.data.get("Name"),
                     cal_row.data.get("Calendar Link") or cal_row.data.get("Link"),
                 )
-        status = "success" if (extracted or all_calendars) else "failed"
-        err_msg = None if status == "success" else "No matching records found with extraction strategies."
+        status = "success" if (extracted or found_calendars) else "failed"
+        err_msg = None if status == "success" else listing_errors.get(
+            url, "No matching records found with extraction strategies."
+        )
         res = Result(
             site_info=site_info,
             status=status,
@@ -805,7 +972,7 @@ def extract_and_store_events(
         if plan.target_section != "calendars":
             all_rows.extend(extracted)
         emit(
-            f"Extracted {len(extracted)} event(s) from {url} ({strategy_used})",
+            listing_message,
             0.20 + 0.45 * (idx / total_sites),
             {
                 "url": url,
@@ -828,9 +995,8 @@ def extract_and_store_events(
         cal_summary = insert_calenders_batch(all_calendars)
 
     # Deduplicate across sites
-    all_rows, dropped_duplicates = deduplicate_rows_by_link(
-        all_rows, link_column=_primary_link_column(plan)
-    )
+    all_rows, cross_site_duplicates = deduplicate_rows_by_link(all_rows, link_column, plan)
+    dropped_duplicates += cross_site_duplicates
 
     topic_filter_removed = 0
     topic_filter_applied = bool(apply_topic_filter and plan.topic and plan.topic in TOPIC_KEYWORDS)
@@ -851,7 +1017,6 @@ def extract_and_store_events(
         "failed_events": [],
     }
     if all_rows:
-        _normalize_extracted_rows(all_rows, plan)
         emit(f"Inserting {len(all_rows)} extracted event(s) into PostgreSQL...", 0.80)
         db_records = [
             map_row_to_db_record(r, plan, default_region=site_region_map.get(r.source_url or ""))

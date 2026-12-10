@@ -315,14 +315,20 @@
             const pct = ev.total ? Math.round((ev.completed / ev.total) * 100) : 100;
             els.enrichPct.textContent = `${pct}%`;
             els.enrichBar.style.width = `${pct}%`;
-            els.enrichMsg.textContent = `Enriched ${ev.completed} of ${ev.total}: ${ev.name || ev.url || ""}`;
+            const label = ev.name || ev.url || "";
+            els.enrichMsg.textContent = ev.retry
+              ? `Retrying failed or skipped events (${ev.completed} of ${ev.total})${label ? ` · ${label}` : ""}`
+              : `Enriched ${ev.completed} of ${ev.total}: ${label}`;
             els.metricEnriched.textContent = String(ev.enriched_count || 0);
             els.metricFailedSkipped.textContent = String((ev.failed_count || 0) + (ev.skipped_count || 0) + skippedNoLink);
 
             const rowObj = state.eventsById.get(ev.event_id);
             if (rowObj) {
-              if (ev.status === "enriched" && ev.event_information) {
-                rowObj.event_information = ev.event_information;
+              if (ev.status === "enriched" || ev.status === "skipped") {
+                state.enrichmentFailedMap.delete(ev.event_id);
+                if (ev.status === "enriched" && ev.event_information) {
+                  rowObj.event_information = ev.event_information;
+                }
               } else if (ev.status === "failed" && ev.error) {
                 state.enrichmentFailedMap.set(ev.event_id, ev.error);
               }

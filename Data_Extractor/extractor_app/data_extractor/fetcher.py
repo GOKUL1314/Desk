@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, replace
+from hashlib import sha256
 import json
+import re
 from typing import Any, Dict, List, Tuple
-from urllib.parse import urljoin
+from urllib.parse import parse_qsl, urldefrag, urljoin, urlsplit
 
 import httpx
 
-from extractor_app.config import LISTING_TIMEOUT_SECONDS, MAX_SCROLLS, USER_AGENT
+from extractor_app.config import LISTING_TIMEOUT_SECONDS, MAX_LISTING_PAGES, MAX_SCROLLS, USER_AGENT
+from extractor_app.data_extractor.extractor import listing_api_matches
+from extractor_app.data_extractor.pagination import ApiRequest, collection_rows, next_api_request, page_signature
 from extractor_app.utils.html import make_soup
 from extractor_app.utils.logger import logger
 from extractor_app.utils.url_safety import UnsafeURLError, validate_url
@@ -28,6 +33,45 @@ _IGNORED_API_URL_SUBSTRINGS = (
     "amplitude",
     "posthog",
 )
+
+_MORE_CONTENT_LABEL = r"^(show|load|view|see)\s+(\d+\s+)?(more|all)(\s+[a-z0-9_-]+){0,3}(\s*\(\d+\))?\s*\.{0,3}$"
+
+
+def next_listing_page(html: str, url: str) -> str | None:
+    """Find an explicit next-page link on the current listing's origin."""
+    soup = make_soup(html)
+    origin = urlsplit(url)
+    for link in soup.select('link[rel~="next"][href], a[rel~="next"][href], a[aria-label][href], nav a[href]'):
+        label = (link.get("aria-label") or link.get_text(" ", strip=True)).strip().lower()
+        in_pagination = link.find_parent("nav", attrs={"aria-label": re.compile("pagination", re.I)})
+        if (
+            "next" not in link.get("rel", [])
+            and label not in ("next page", "go to next page")
+            and not (in_pagination and label == "next")
+        ):
+            continue
+        try:
+            candidate = urldefrag(urljoin(url, link["href"])).url
+            parsed = urlsplit(candidate)
+        except ValueError:
+            continue
+        if (parsed.scheme, parsed.netloc) == (origin.scheme, origin.netloc):
+            return candidate
+    return None
+
+
+def listing_needs_rendering(url: str, html: str) -> bool:
+    """Check for evidence that an HTTP response contains only part of the listing."""
+    if _needs_playwright(url, html):
+        return True
+    soup = make_soup(html)
+    if soup.select_one('[data-has-more="true"], [data-next-cursor]:not([data-next-cursor=""])'):
+        return True
+    for control in soup.select('button, [role="button"]'):
+        label = control.get_text(" ", strip=True) or control.get("aria-label", "")
+        if re.fullmatch(_MORE_CONTENT_LABEL, " ".join(label.split()), re.IGNORECASE):
+            return True
+    return False
 
 
 def _needs_playwright(url: str, html: str) -> bool:
@@ -76,7 +120,10 @@ def _fetch_httpx(url: str) -> Tuple[bool, str]:
                     current_url = validate_url(urljoin(current_url, location))
                     continue
                 resp.raise_for_status()
-                return True, resp.text
+                html = resp.text
+                if current_url != url:
+                    html = _inject_captured_api_data(html, [], fetch_metadata={"final_url": current_url})
+                return True, html
         return False, "Too many redirects"
     except UnsafeURLError as exc:
         return False, f"Blocked URL: {exc}"
@@ -114,11 +161,17 @@ def _extract_pagination_info(data: Any) -> Tuple[bool | None, bool]:
     if isinstance(nested, dict):
         containers.append(nested)
     for container in containers:
-        if "has_more" in container and isinstance(container["has_more"], bool):
-            has_cursor = bool(container.get("next_cursor") or container.get("cursor"))
-            return container["has_more"], has_cursor
-        if container.get("next_cursor"):
+        has_cursor = bool(container.get("next_cursor") or container.get("nextCursor"))
+        has_more = container.get("has_more", container.get("hasMore"))
+        if isinstance(has_more, bool):
+            return has_more, has_cursor or bool(container.get("cursor"))
+        if has_cursor:
             return True, True
+        page_num = container.get("page", container.get("currentPage", container.get("current_page")))
+        total_pages = container.get("totalPages", container.get("total_pages"))
+        if isinstance(page_num, int) and isinstance(total_pages, int) and total_pages > 0:
+            has_next = page_num < total_pages
+            return has_next, has_next
     return None, False
 
 
@@ -144,25 +197,150 @@ def _inject_captured_api_data(
     return rendered_html + script_block
 
 
+@dataclass
+class _ApiPage:
+    request: ApiRequest
+    data: Any
+    headers: dict[str, str]
+    replayable: bool = True
+
+
+def _capture_api_page(response: Any, data: Any) -> _ApiPage:
+    browser_request = response.request
+    method = browser_request.method
+    body = None
+    replayable = method == "GET"
+    if method == "POST":
+        try:
+            posted = browser_request.post_data_json
+            body = posted if isinstance(posted, dict) else None
+        except Exception:
+            pass
+        query = str((body or {}).get("query") or "").lstrip()
+        # Only replay POSTs whose GraphQL document declares a read-only query.
+        replayable = bool(re.match(r"^query\b", query) and not re.search(r"\b(?:mutation|subscription)\b", query))
+    headers = {key: value for key, value in browser_request.all_headers().items()
+               if key.lower() not in ("host", "cookie", "content-length", "connection", "accept-encoding")} if replayable else {}
+    return _ApiPage(ApiRequest(browser_request.url, method, headers, body), data, response.headers, replayable)
+
+
+def _paginate_captured_api(
+    context: Any, html: str, listing_url: str, observed: List[_ApiPage], payloads: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    scopes: dict[tuple[str, str], list[_ApiPage]] = {}
+    for page in observed:
+        scopes.setdefault(page.request.scope(), []).append(page)
+    candidates = {scope: pages for scope, pages in scopes.items() if len(pages) > 1 or any(
+        next_api_request(page.request, page.data, page.headers) != (None, "complete") for page in pages
+    )}
+    report: Dict[str, Any] = {"pages_fetched": 0, "completed": True, "stop_reasons": []}
+    if not candidates:
+        return report
+
+    # Background filters can call the same API as the visible listing. Prefer the
+    # collections whose initial response matches the rendered event cards.
+    batches = [(scope, page.data) for scope, pages in scopes.items() for page in pages]
+    scores: dict[tuple[str, str], tuple[int, int]] = {}
+    for (scope, _), score in zip(batches, listing_api_matches(html, listing_url, [data for _, data in batches])):
+        scores[scope] = max(scores.get(scope, (0, 0)), score)
+    routes: dict[str, list[tuple[str, str]]] = {}
+    for scope in scopes:
+        route = scope[0].split("?", 1)[0]
+        routes.setdefault(route, []).append(scope)
+
+    for competing in routes.values():
+        paged = [scope for scope in competing if scope in candidates]
+        if not paged:
+            continue
+        anchored = [scope for scope in competing if scores[scope][0] >= 3 and scores[scope][0] * 2 >= scores[scope][1]]
+        if not anchored and len(competing) > 1:
+            strongest = max(scores[scope][0] for scope in competing)
+            anchored = [scope for scope in competing if strongest and scores[scope][0] == strongest]
+            if len(anchored) != 1:
+                report["stop_reasons"].append("ambiguous_api_collection")
+                continue
+        for scope in paged:
+            if anchored and scope not in anchored:
+                continue
+            pages = candidates[scope]
+            seen_requests = {page.request.identity() for page in pages}
+            seen_pages = {page_signature(page.data) for page in pages if collection_rows(page.data)}
+            report["pages_fetched"] += len(seen_pages)
+            # Page numbers and offsets can arrive out of order. Use the last
+            # observed response for cursor-based sequences.
+            latest = max(enumerate(pages), key=lambda item: (item[1].request.position(), item[0]))[1]
+            request = replace(latest.request, zero_based=any(page.request.uses_zero_based_pages() for page in pages))
+            continuation, reason = next_api_request(request, latest.data, latest.headers)
+            while continuation is not None:
+                if not latest.replayable:
+                    reason = "unsupported_api_request"
+                    break
+                if continuation.identity() in seen_requests:
+                    reason = "repeated_request"
+                    break
+                if len(seen_pages) >= MAX_LISTING_PAGES:
+                    reason = "page_limit"
+                    break
+                seen_requests.add(continuation.identity())
+                try:
+                    validate_url(continuation.url)
+                    response = context.request.fetch(
+                        continuation.url, method=continuation.method, headers=continuation.headers,
+                        data=continuation.body, timeout=LISTING_TIMEOUT_SECONDS * 1000, max_redirects=0,
+                    )
+                    try:
+                        if not response.ok:
+                            reason = f"http_{response.status}"
+                            break
+                        data = response.json()
+                        headers = response.headers
+                    finally:
+                        response.dispose()
+                except Exception:
+                    reason = "api_request_failed"
+                    break
+                rows = collection_rows(data)
+                if rows is None:
+                    reason = "unexpected_api_response"
+                    break
+                if not rows:
+                    reason = "complete"
+                    break
+                signature = page_signature(data)
+                if signature in seen_pages:
+                    reason = "repeated_response"
+                    break
+                seen_pages.add(signature)
+                report["pages_fetched"] += 1
+                payloads.append({"url": continuation.url, "scope": scope[0], "data": data})
+                continuation, reason = next_api_request(continuation, data, headers)
+            if reason != "complete":
+                report["stop_reasons"].append(reason)
+
+    report["stop_reasons"] = list(dict.fromkeys(report["stop_reasons"]))
+    report["completed"] = not report["stop_reasons"]
+    return report
+
+
 def _click_load_more_if_present(page: Any) -> bool:
     """Clicks a visible 'Load More' / 'Show More' / 'See All' pagination button if present."""
     try:
-        clicked = page.evaluate("""() => {
-            const pattern = /^(show|load|view|see)\\s+(\\d+\\s+)?(more|all)(\\s+[a-z0-9_-]+){0,3}(\\s*\\(\\d+\\))?\\s*\\.{0,3}$/i;
-            const buttons = Array.from(document.querySelectorAll('button, a[role="button"]'));
+        clicked = page.evaluate("""labelPattern => {
+            const pattern = new RegExp(labelPattern, 'i');
+            const buttons = Array.from(document.querySelectorAll('button, [role="button"]'));
             for (const btn of buttons) {
-                const txt = (btn.innerText || '').trim().replace(/\\s+/g, ' ');
+                const txt = (btn.innerText || btn.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ');
                 if (!txt || txt.length > 50) continue;
                 if (!pattern.test(txt)) continue;
                 const rect = btn.getBoundingClientRect();
-                if (rect.width > 0 && rect.height > 0 && !btn.disabled) {
+                if (rect.width > 0 && rect.height > 0 && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
                     btn.scrollIntoView({ behavior: 'instant', block: 'center' });
                     btn.click();
                     return true;
                 }
             }
             return false;
-        }""")
+        }""", _MORE_CONTENT_LABEL)
         return bool(clicked)
     except Exception:
         return False
@@ -226,6 +404,7 @@ def _render_with_browser(
     browser: Any,
     url: str,
     include_past_tabs: bool = False,
+    paginate_api: bool = False,
 ) -> Tuple[bool, str]:
     """Renders a single URL inside an existing Playwright browser with scroll/API capture."""
     try:
@@ -256,9 +435,10 @@ def _render_with_browser(
         page.route("**/*", _route_handler)
 
         captured_api_payloads: List[Dict[str, Any]] = []
+        observed_api_pages: List[_ApiPage] = []
         seen_api_signatures: set[str] = set()
         api_counter = {"count": 0}
-        pagination_state: Dict[str, Any] = {"has_more": None, "has_next_cursor": False}
+        pagination_state: Dict[str, Any] = {"has_more": None, "has_next_cursor": False, "by_scope": {}}
 
         def handle_response(response: Any) -> None:
             try:
@@ -275,17 +455,29 @@ def _render_with_browser(
                 if not body_text or len(body_text) < 20:
                     return
                 parsed = json.loads(body_text)
-                if not _is_relevant_api_payload(parsed):
+                if not _is_relevant_api_payload(parsed) and not (paginate_api and collection_rows(parsed) is not None):
                     return
                 has_more, has_cursor = _extract_pagination_info(parsed)
                 if has_more is not None:
-                    pagination_state["has_more"] = has_more
-                    pagination_state["has_next_cursor"] = has_cursor
-                sig = f"{resp_url}::{len(body_text)}"
+                    scope_parsed = urlsplit(resp_url)
+                    scope_params = tuple(
+                        sorted(
+                            (k, v)
+                            for k, v in parse_qsl(scope_parsed.query, keep_blank_values=True)
+                            if k.lower().replace("_", "") not in {"page", "pagenumber", "cursor", "nextcursor", "offset"}
+                        )
+                    )
+                    scope_key = (scope_parsed.netloc.lower(), scope_parsed.path, scope_params)
+                    pagination_state["by_scope"][scope_key] = has_more
+                    pagination_state["has_more"] = any(pagination_state["by_scope"].values())
+                    pagination_state["has_next_cursor"] = has_cursor or pagination_state["has_more"]
+                sig = sha256(body_text.encode()).hexdigest()
                 if sig not in seen_api_signatures:
                     seen_api_signatures.add(sig)
                     captured_api_payloads.append({"url": resp_url, "data": parsed})
                     api_counter["count"] += 1
+                if paginate_api and collection_rows(parsed) is not None:
+                    observed_api_pages.append(_capture_api_page(response, parsed))
             except Exception:
                 pass
 
@@ -481,6 +673,14 @@ def _render_with_browser(
 
         final_url = page.url or safe_url
         validate_url(final_url)
+        html = page.content()
+        api_pagination = None
+        if paginate_api:
+            try:
+                api_pagination = _paginate_captured_api(context, html, final_url, observed_api_pages, captured_api_payloads)
+            except Exception as exc:
+                api_pagination = {"pages_fetched": 0, "completed": False, "stop_reasons": ["api_pagination_error"]}
+                logger.warning("Could not finish API pagination for %s: %s", url, exc)
         fetch_metadata = {
             "url": url,
             "final_url": final_url,
@@ -493,8 +693,12 @@ def _render_with_browser(
             "active_tab": active_tab,
             "checked_past_tab": checked_past_tab,
         }
+        if api_pagination is not None:
+            fetch_metadata["api_pagination"] = api_pagination
+            if api_pagination["pages_fetched"] or not api_pagination["completed"]:
+                fetch_metadata["pagination_has_more"] = not api_pagination["completed"]
         rendered_html = _inject_captured_api_data(
-            page.content(),
+            html,
             captured_api_payloads,
             fetch_metadata=fetch_metadata,
         )
@@ -507,7 +711,7 @@ def _render_with_browser(
             scroll_stats["load_more_clicks"],
             available_tabs,
             active_tab,
-            pagination_state["has_more"],
+            fetch_metadata["pagination_has_more"],
         )
         return True, rendered_html
     except UnsafeURLError as exc:
@@ -566,63 +770,61 @@ def fetch_pages_batch(urls: List[str], include_past_tabs: bool = False) -> Dict[
     - Runs static httpx fetches concurrently in a thread pool.
     - Shares ONE Playwright Chromium browser instance across any JS-heavy URLs.
     """
+    playwright_queue = [url for url in urls if any(k in url.lower() for k in ("lu.ma", "luma.com"))]
+    http_results = fetch_http_pages([url for url in urls if url not in playwright_queue])
     results: Dict[str, Tuple[bool, str]] = {}
-    httpx_candidates: List[str] = []
-    playwright_queue: List[str] = []
-
-    for url in urls:
-        try:
-            safe_url = validate_url(url)
-        except UnsafeURLError as exc:
-            results[url] = (False, f"Blocked URL: {exc}")
-            continue
-
-        if any(k in safe_url.lower() for k in ("lu.ma", "luma.com")):
-            playwright_queue.append(url)
+    for url, (ok, content) in http_results.items():
+        if (ok and not _needs_playwright(url, content)) or (not ok and content.startswith("Blocked URL:")):
+            results[url] = (ok, content)
         else:
-            httpx_candidates.append(url)
+            playwright_queue.append(url)
+    results.update(render_pages(playwright_queue, include_past_tabs=include_past_tabs))
+    return results
 
-    if httpx_candidates:
-        workers = min(len(httpx_candidates), 6)
+
+def fetch_http_pages(urls: List[str]) -> Dict[str, Tuple[bool, str]]:
+    """Fetch listing HTML over HTTP so Phase A can assess it before rendering."""
+    results: Dict[str, Tuple[bool, str]] = {}
+    if urls:
+        workers = min(len(urls), 6)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            future_map = {pool.submit(_fetch_httpx, u): u for u in httpx_candidates}
+            future_map = {pool.submit(_fetch_httpx, u): u for u in urls}
             for fut in as_completed(future_map):
                 u = future_map[fut]
                 try:
-                    ok, content = fut.result()
+                    results[u] = fut.result()
                 except Exception as exc:
                     results[u] = (False, str(exc))
-                    continue
+    return results
 
-                if ok and not _needs_playwright(u, content):
-                    logger.info(f"Fetched {len(content)} chars from {u} via httpx fast-path")
-                    results[u] = (True, content)
-                elif not ok and content.startswith("Blocked URL:"):
-                    results[u] = (False, content)
-                else:
-                    playwright_queue.append(u)
 
-    if playwright_queue:
-        from playwright.sync_api import sync_playwright
-
+def render_pages(
+    urls: List[str], include_past_tabs: bool = False, paginate_api: bool = False,
+) -> Dict[str, Tuple[bool, str]]:
+    """Render fallback pages with one Chromium instance and isolated page contexts."""
+    results: Dict[str, Tuple[bool, str]] = {}
+    if urls:
         try:
+            from playwright.sync_api import sync_playwright
+
             with sync_playwright() as p:
                 browser = p.chromium.launch(
                     headless=True,
                     args=["--disable-blink-features=AutomationControlled"],
                 )
                 try:
-                    for u in playwright_queue:
+                    for u in urls:
                         logger.info(f"Rendering page with shared Playwright Chromium: {u}")
-                        results[u] = _render_with_browser(
-                            browser,
-                            u,
-                            include_past_tabs=include_past_tabs,
-                        )
+                        try:
+                            results[u] = _render_with_browser(
+                                browser, u, include_past_tabs=include_past_tabs, paginate_api=paginate_api,
+                            )
+                        except Exception as exc:
+                            results[u] = (False, f"Failed to fetch {u} with Playwright: {exc}")
                 finally:
                     browser.close()
         except Exception as exc:
-            for u in playwright_queue:
+            for u in urls:
                 if u not in results:
                     results[u] = (False, f"Failed to fetch {u} with Playwright: {exc}")
 

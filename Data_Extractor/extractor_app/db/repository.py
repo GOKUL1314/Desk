@@ -6,14 +6,16 @@ import datetime
 import logging
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from psycopg2 import Error as PsycopgError
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor, execute_values
 
 from extractor_app.data_extractor.date_utils import format_time_24h, parse_date_label
+from extractor_app.data_extractor.event_identity import event_name_key, event_url_key, is_event_name, resolve_event_detail_link, resolve_event_link
 from extractor_app.db.connection import get_connection, get_cursor
+from extractor_app.record_exporter.content_quality import SOFT_ERROR_PATTERN, is_error_only_information
 
 logger = logging.getLogger("unified_event_app")
 
@@ -68,14 +70,11 @@ def _strip_tracking_params(url: str) -> str:
 
 
 def _canonical_link_key(link: str) -> str:
-    cleaned = _strip_tracking_params(link)
-    if len(cleaned) > 10:
-        cleaned = cleaned.rstrip("/")
-    cleaned = re.sub(r"^http://", "https://", cleaned, flags=re.IGNORECASE)
+    cleaned = event_url_key(_strip_tracking_params(link))
     return re.sub(
         r"^https://(?:www\.)?lu\.ma/",
         "https://luma.com/",
-        cleaned.lower(),
+        cleaned,
     )
 
 
@@ -93,8 +92,13 @@ def _expand_link_aliases(links: list[str]) -> list[str]:
         _add(link)
         clean_ver = _strip_tracking_params(link)
         _add(clean_ver)
+        _add(clean_ver.rstrip("/"))
         for base in (link, clean_ver):
             lower = base.lower()
+            if lower.startswith(("http://", "https://")):
+                path = base.split("://", 1)[1].rstrip("/")
+                _add(f"http://{path}")
+                _add(f"https://{path}")
             if lower.startswith(("https://lu.ma/", "http://lu.ma/")):
                 _add(re.sub(r"^https?://lu\.ma/", "https://luma.com/", base, flags=re.IGNORECASE))
             elif lower.startswith(("https://www.lu.ma/", "http://www.lu.ma/")):
@@ -104,6 +108,51 @@ def _expand_link_aliases(links: list[str]) -> list[str]:
             elif lower.startswith(("https://www.luma.com/", "http://www.luma.com/")):
                 _add(re.sub(r"^https?://www\.luma\.com/", "https://lu.ma/", base, flags=re.IGNORECASE))
     return expanded
+
+
+def same_event_occurrence(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """Match a dated occurrence across links using corroborating event metadata."""
+    name = event_name_key(first.get("event_name"))
+    date = _to_db_date(first.get("event_date"))
+    if not name or not date or (name, date) != (
+        event_name_key(second.get("event_name")), _to_db_date(second.get("event_date")),
+    ):
+        return False
+    first_time, second_time = (_to_db_time(row.get("event_time")) for row in (first, second))
+    timed = all(value and value != datetime.time() for value in (first_time, second_time))
+    if timed and first_time != second_time:
+        return False
+    sources = [row.get("source_website") for row in (first, second)]
+    same_source = bool(all(sources) and _canonical_link_key(sources[0]) == _canonical_link_key(sources[1]))
+    if same_source:
+        tokens = [unquote(urlparse(row.get("registration_link") or "").path.rstrip("/").rsplit("/", 1)[-1]) for row in (first, second)]
+        if tokens[0] == tokens[1] and len(tokens[0]) >= 6 and tokens[0] not in ("events", "register", "tickets", "details"):
+            return True
+    locations = [event_name_key(row.get("location")) for row in (first, second)]
+    if all(locations) and locations[0] != locations[1]:
+        return False
+    hosts = [event_name_key(row.get("host_name")) for row in (first, second)]
+    same_location = bool(locations[0] and locations[0] == locations[1])
+    same_host = bool(hosts[0] and hosts[0] == hosts[1])
+    return bool((timed and (same_source or same_location or same_host)) or (same_location and same_host))
+
+
+def same_event_identity(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """Match partial records by source and title when their known occurrence fields agree."""
+    first_link, second_link = (resolve_event_link(row.get("registration_link"), "") for row in (first, second))
+    if first_link and second_link:
+        return _canonical_link_key(first_link) == _canonical_link_key(second_link) or same_event_occurrence(first, second)
+    name = event_name_key(first.get("event_name"))
+    first_source, second_source = (row.get("source_website") for row in (first, second))
+    if not name or name != event_name_key(second.get("event_name")) or not first_source or not second_source:
+        return False
+    if _canonical_link_key(first_source) != _canonical_link_key(second_source):
+        return False
+    for field, normalize in (("event_date", _to_db_date), ("event_time", _to_db_time), ("location", event_name_key)):
+        left, right = normalize(first.get(field)), normalize(second.get(field))
+        if left and right and left != right:
+            return False
+    return True
 
 
 def _to_db_date(val: Any) -> datetime.date | None:
@@ -258,12 +307,75 @@ def resequence_event_ids() -> int:
         return sync_events_id_sequence(cur)
 
 
+_ERROR_EVENT_INFO_PATTERN = (
+    r"(?:^|[\r\n](?:Page Title:\s*|##\s*))(?:Page Title:\s*|##\s*)?(?:(?:HTTP|Error)\s+)?"
+    r"(?:(?:404|410)(?:\s*$|[\r\n]|\s*[:|–—/-]|\s+(?:page\s+)?(?:not found|gone|error))|"
+    r"403(?:\s*$|[\r\n]|\s*[:|–—/-]|\s+(?:forbidden|access denied|error))|"
+    r"429(?:\s*$|[\r\n]|\s*[:|–—/-]|\s+(?:too many requests|rate limit(?:ed)?|error))|"
+    r"5[0-9]{2}(?:\s*$|[\r\n]|\s*[:|–—/-]|\s+(?:internal\s+)?(?:server error|bad gateway|service unavailable|gateway timeout|error))|"
+    r"page not found|event not found|access denied|service unavailable|internal server error)"
+    r"(?:\s|[\r\n]|$)"
+)
 _INCOMPLETE_EVENT_INFO_SQL = (
     "(event_information IS NULL "
     "OR BTRIM(event_information) = '' "
     "OR STRPOS(LOWER(event_information), 'no additional sections extracted.') > 0 "
-    "OR POSITION('## ' IN event_information) = 0)"
+    "OR POSITION('## ' IN event_information) = 0 "
+    "OR event_information LIKE '## Source listing' || CHR(10) || '%%' "
+    f"OR event_information ~* '{_ERROR_EVENT_INFO_PATTERN}')"
 )
+_ENRICHABLE_FIELDS = (
+    "event_date", "event_time", "event_name", "host_name", "host_link", "registration_status", "location", "region",
+)
+_CORE_PENDING_FIELDS = ("event_date", "event_name")
+_FIELD_LIMITS = {"host_name": 255, "host_link": 255, "registration_status": 50, "location": 100,
+                 "registration_link": 255, "source_website": 255}
+_REPAIR_LINK_SQL = (
+    "(registration_link IS NULL OR registration_link !~* '^https?://[^/?#[:space:]]+' "
+    "OR registration_link ~ '[[:space:]]' OR registration_link = source_website)"
+)
+_STORED_ERROR_PATTERN = (
+    rf"{SOFT_ERROR_PATTERN}|{_ERROR_EVENT_INFO_PATTERN}|"
+    r"(?:^|[\r\n])(?:something went wrong|please try again later|server error|an error occurred|access denied|"
+    r"forbidden|page not found|event not found|internal server error|service unavailable|bad gateway|gateway timeout)[.!]?(?:$|[\r\n])"
+)
+_PENDING_ENRICHMENT_SQL = "(" + " OR ".join((
+    _INCOMPLETE_EVENT_INFO_SQL,
+    f"event_information ~* '{_STORED_ERROR_PATTERN}'",
+    _REPAIR_LINK_SQL,
+    *(f"{field} IS NULL" for field in _CORE_PENDING_FIELDS),
+)) + ")"
+
+
+def _normalized_event_value(field: str, value: Any) -> Any:
+    if field == "event_date":
+        return _to_db_date(value)
+    if field == "event_time":
+        return _to_db_time(value)
+    value = _clean_field(value)
+    if field == "event_name" and not is_event_name(value):
+        return None
+    if field in _FIELD_LIMITS and value and len(value) > _FIELD_LIMITS[field]:
+        return None
+    if field in ("registration_link", "host_link"):
+        resolve = resolve_event_detail_link if field == "registration_link" else resolve_event_link
+        value = resolve(value, "")
+        if field == "registration_link" and value:
+            if _INTERNAL_LUMA_PATH_RE.search(urlparse(value).path):
+                return None
+            value = _strip_tracking_params(value)
+    return value
+
+
+def _needs_enrichment(row: dict[str, Any]) -> bool:
+    reg_link = _normalized_event_value("registration_link", row.get("registration_link"))
+    source = _normalized_event_value("registration_link", row.get("source_website"))
+    return (
+        _is_incomplete_event_information(row.get("event_information"))
+        or not reg_link
+        or (source is not None and _canonical_link_key(reg_link) == _canonical_link_key(source))
+        or any(row.get(field) is None for field in _CORE_PENDING_FIELDS)
+    )
 
 _UPSERT_EVENT_CONFLICT_SQL = """
     ON CONFLICT (registration_link)
@@ -298,21 +410,13 @@ def _is_incomplete_event_information(val: Any) -> bool:
         return True
     if "no additional sections extracted." in text.lower():
         return True
-    return "## " not in text
+    if text.startswith("## Source listing\n"):
+        return True
+    return "## " not in text or bool(re.search(_ERROR_EVENT_INFO_PATTERN, text, re.IGNORECASE)) or is_error_only_information(text)
 
 
 def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """
-    Batch-upserts extracted event dicts into the `events` table without burning
-    sequence IDs on duplicate `registration_link` rows.
-
-    - Logs and collects skipped/invalid records (missing link, internal API ID, or missing/invalid date).
-    - Pre-checks canonical/alias `registration_link` matches inside a locked transaction so
-      known duplicates do not advance `events_id_seq`, while backfilling missing fields (including
-      incomplete `event_information` via `ON CONFLICT ... DO UPDATE`).
-    - Queues both newly inserted rows and already-stored rows with incomplete `event_information`
-      in `enrichment_targets` so re-running extraction backfills missing descriptions.
-    """
+    """Upsert identifiable events and queue incomplete rows for enrichment."""
     if not records:
         return {
             "inserted_count": 0,
@@ -329,84 +433,58 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
             "failed_events": [],
         }
 
-    with_link_rows: list[tuple[Any, ...]] = []
-    incoming_by_key: dict[str, tuple[Any, ...]] = {}
-    seen_batch_links: set[str] = set()
-    all_links: list[str] = []
-    skipped_no_link_count = 0
-    skipped_no_date_count = 0
+    incoming: list[dict[str, Any]] = []
     in_batch_duplicate_count = 0
     failed_events: list[dict[str, str]] = []
 
     for rec in records:
-        raw_name = _clean_field(rec.get("event_name")) or ""
-        reg_link = _clean_field(rec.get("registration_link"))
-        if not reg_link or _INTERNAL_LUMA_PATH_RE.search(reg_link):
-            skipped_no_link_count += 1
-            reason = (
-                f"Internal Luma API path skipped: {reg_link}"
-                if reg_link
-                else "Missing registration_link"
-            )
-            logger.warning("Skipping event row (%s): name=%r, link=%r", reason, raw_name, reg_link)
-            failed_events.append(
-                {
-                    "event_name": raw_name or (reg_link or "(unknown)"),
-                    "registration_link": reg_link or "",
-                    "reason": "invalid_registration_link",
-                    "error": reason,
-                }
-            )
+        normalized = {field: _normalized_event_value(field, rec.get(field)) for field in EVENT_COLUMNS[1:]}
+        if not (normalized["event_name"] or normalized["registration_link"]):
+            failed_events.append({
+                "event_name": "(unknown)", "registration_link": "", "reason": "unidentifiable_event",
+                "error": "No event name or public event URL was available.",
+            })
             continue
+        incoming.append(normalized)
 
-        reg_link = _strip_tracking_params(reg_link)
-        if len(reg_link) > 10:
-            reg_link = reg_link.rstrip("/")
-        link_key = _canonical_link_key(reg_link)
-        if link_key in seen_batch_links:
+    incoming_by_key: dict[str, tuple[Any, ...]] = {}
+    unique_records: list[dict[str, Any]] = []
+    by_link: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    # Consider the best-identified occurrences first so a sparse row cannot join two dates.
+    incoming.sort(key=lambda row: (bool(row["event_date"]), bool(row["registration_link"])), reverse=True)
+    for row in incoming:
+        name = event_name_key(row["event_name"])
+        link = row["registration_link"]
+        key = _canonical_link_key(link) if link else ""
+        matches = [by_link[key]] if key in by_link else [
+            item for item in by_name.get(name, []) if same_event_identity(item, row)
+        ]
+        if len(matches) > 1:
+            failed_events.append({
+                "event_name": row["event_name"] or "(unknown)", "registration_link": link or "",
+                "reason": "ambiguous_event", "error": "Multiple extracted occurrences match the incomplete event.",
+            })
+            continue
+        if matches:
+            item = matches[0]
+            for field, value in row.items():
+                if item[field] is None:
+                    item[field] = value
+            if key:
+                by_link[key] = item
             in_batch_duplicate_count += 1
-            continue
+        else:
+            if key:
+                by_link[key] = row
+            if name:
+                by_name.setdefault(name, []).append(row)
+            unique_records.append(row)
 
-        parsed_date = _to_db_date(rec.get("event_date"))
-        if parsed_date is None:
-            skipped_no_date_count += 1
-            raw_date = rec.get("event_date")
-            reason = f"Missing or unparseable event_date ({raw_date!r})"
-            logger.warning(
-                "Skipping event row due to missing/invalid event_date: name=%r, link=%s, raw_date=%r",
-                raw_name,
-                reg_link,
-                raw_date,
-            )
-            failed_events.append(
-                {
-                    "event_name": raw_name or reg_link,
-                    "registration_link": reg_link,
-                    "reason": "missing_or_invalid_event_date",
-                    "error": reason,
-                }
-            )
-            continue
-
-        seen_batch_links.add(link_key)
-        all_links.append(reg_link)
-
-        event_name = raw_name or reg_link
-        row_tuple = (
-            parsed_date,
-            _to_db_time(rec.get("event_time")),
-            event_name,
-            _clean_field(rec.get("host_name")),
-            _clean_field(rec.get("host_link")),
-            _clean_field(rec.get("registration_status")),
-            _clean_field(rec.get("location")),
-            _clean_field(rec.get("region")),
-            reg_link,
-            _clean_field(rec.get("source_website")),
-            _clean_field(rec.get("event_information")),
-        )
-        with_link_rows.append(row_tuple)
-        incoming_by_key[link_key] = row_tuple
+    all_links = [row["registration_link"] for row in unique_records if row["registration_link"]]
+    for index, row in enumerate(unique_records):
+        key = _canonical_link_key(row["registration_link"]) if row["registration_link"] else f"partial:{index}"
+        incoming_by_key[key] = tuple(row[field] for field in EVENT_COLUMNS[1:])
 
     inserted_ids: list[int] = []
     updated_ids: list[int] = []
@@ -419,11 +497,11 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
         "location, region, registration_link, source_website, event_information)"
     )
     select_cols = (
-        "id, event_time, event_name, host_name, host_link, registration_status, "
+        "id, event_date, event_time, event_name, host_name, host_link, registration_status, "
         "location, region, registration_link, source_website, event_information"
     )
 
-    if with_link_rows:
+    if incoming_by_key:
         with get_connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 # Serialize writes so duplicate filtering, sequence sync, and upsert stay gapless.
@@ -447,13 +525,50 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
                     if rk and rk not in existing_by_key:
                         existing_by_key[rk] = row_dict
 
+                # Old inferred links can differ from the URL now observed on the listing.
+                unmatched = {key: row for key, row in incoming_by_key.items() if key not in existing_by_key}
+                ambiguous_keys: set[str] = set()
+                if unmatched:
+                    cur.execute(
+                        f"SELECT {select_cols} FROM events WHERE event_date = ANY(%s) OR source_website = ANY(%s)",
+                        (list({row[0] for row in unmatched.values() if row[0]}),
+                         _expand_link_aliases(list({row[9] for row in unmatched.values() if row[9]}))),
+                    )
+                    by_occurrence: dict[str, list[dict[str, Any]]] = {}
+                    for existing in cur.fetchall():
+                        key = event_name_key(existing["event_name"])
+                        by_occurrence.setdefault(key, []).append(dict(existing))
+                    unique_matches: dict[str, dict[str, Any]] = {}
+                    claims: dict[int, int] = {}
+                    for key, row in unmatched.items():
+                        incoming = dict(zip(EVENT_COLUMNS[1:], row))
+                        matches = [
+                            existing for existing in by_occurrence.get(event_name_key(row[2]), [])
+                            if same_event_identity(existing, incoming)
+                        ]
+                        if len(matches) == 1:
+                            match = matches[0]
+                            unique_matches[key] = match
+                            claims[match["id"]] = claims.get(match["id"], 0) + 1
+                        elif matches:
+                            ambiguous_keys.add(key)
+                            failed_events.append({
+                                "event_name": row[2] or "(unknown)", "registration_link": row[8] or "",
+                                "reason": "db_upsert_error", "error": "Multiple existing rows match this event occurrence.",
+                            })
+                    existing_by_key.update({key: row for key, row in unique_matches.items() if claims[row["id"]] == 1})
+
                 # Backfill NULL/empty metadata (including incomplete event_information if provided)
                 # on existing rows matched via canonical or lu.ma/luma.com alias keys.
                 updated_existing_by_id: dict[int, dict[str, Any]] = {}
+                link_review_ids: set[int] = set()
                 for link_key, existing_row in existing_by_key.items():
                     inc = incoming_by_key.get(link_key)
                     if not inc:
                         continue
+                    prior_link = _normalized_event_value("registration_link", existing_row["registration_link"])
+                    if inc[8] and prior_link and _canonical_link_key(inc[8]) != _canonical_link_key(prior_link):
+                        link_review_ids.add(int(existing_row["id"]))
                     needs_info_fill = (
                         _is_incomplete_event_information(existing_row.get("event_information"))
                         and not _is_incomplete_event_information(inc[10])
@@ -461,6 +576,9 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
                     has_meta_fill = any(
                         [
                             existing_row.get("event_time") is None and inc[1] is not None,
+                            existing_row.get("event_date") is None and inc[0] is not None,
+                            not _clean_field(existing_row.get("event_name")) and bool(inc[2]),
+                            not _clean_field(existing_row.get("registration_link")) and bool(inc[8]),
                             not _clean_field(existing_row.get("host_name")) and bool(inc[3]),
                             not _clean_field(existing_row.get("host_link")) and bool(inc[4]),
                             not _clean_field(existing_row.get("registration_status")) and bool(inc[5]),
@@ -474,14 +592,17 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
 
                     rid = int(existing_row["id"])
                     cur.execute(
-                        """
+                        f"""
                         UPDATE events
-                        SET event_time = COALESCE(event_time, %s),
+                        SET event_date = COALESCE(event_date, %s),
+                            event_time = COALESCE(event_time, %s),
+                            event_name = COALESCE(NULLIF(BTRIM(event_name), ''), %s),
                             host_name = COALESCE(NULLIF(BTRIM(host_name), ''), %s),
                             host_link = COALESCE(NULLIF(BTRIM(host_link), ''), %s),
                             registration_status = COALESCE(NULLIF(BTRIM(registration_status), ''), %s),
                             location = COALESCE(NULLIF(BTRIM(location), ''), %s),
                             region = COALESCE(NULLIF(BTRIM(region), ''), %s),
+                            registration_link = COALESCE(NULLIF(BTRIM(registration_link), ''), %s),
                             source_website = COALESCE(NULLIF(BTRIM(source_website), ''), %s),
                             event_information = CASE
                                 WHEN event_information IS NULL
@@ -492,9 +613,9 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
                                 ELSE event_information
                             END
                         WHERE id = %s
-                        RETURNING id, event_name, registration_link, event_information
+                        RETURNING {select_cols}
                         """,
-                        (inc[1], inc[3], inc[4], inc[5], inc[6], inc[7], inc[9], inc[10], rid),
+                        (inc[0], inc[1], inc[2], inc[3], inc[4], inc[5], inc[6], inc[7], inc[8], inc[9], inc[10], rid),
                     )
                     updated_rec = cur.fetchone()
                     if updated_rec:
@@ -502,10 +623,9 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
                         if needs_info_fill:
                             updated_ids.append(rid)
 
-                existing_keys = set(existing_by_key.keys())
+                existing_keys = set(existing_by_key) | ambiguous_keys
                 new_rows = [
-                    row for link, row in zip(all_links, with_link_rows)
-                    if _canonical_link_key(link) not in existing_keys
+                    row for key, row in incoming_by_key.items() if key not in existing_keys
                 ]
 
                 upserted_rows: list[dict[str, Any]] = []
@@ -513,7 +633,7 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
                     INSERT INTO events {insert_cols}
                     VALUES %s
                     {_UPSERT_EVENT_CONFLICT_SQL}
-                    RETURNING id, event_name, registration_link, event_information, (xmax = 0) AS was_inserted
+                    RETURNING {select_cols}, (xmax = 0) AS was_inserted
                 """
                 if new_rows:
                     sync_events_id_sequence(cur)
@@ -583,8 +703,8 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
                 for row in matched_rows:
                     rid = int(row["id"])
                     matched_ids.append(rid)
-                    if _is_incomplete_event_information(row.get("event_information")) and row.get("registration_link"):
-                        if rid not in inserted_id_set:
+                    if _needs_enrichment(row) or int(row["id"]) in link_review_ids:
+                        if rid not in inserted_id_set and _is_incomplete_event_information(row.get("event_information")):
                             existing_incomplete_ids.append(rid)
                         enrichment_targets.append(
                             {
@@ -597,7 +717,7 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     inserted_count = len(inserted_ids)
     db_failed_count = sum(1 for item in failed_events if item.get("reason") == "db_upsert_error")
-    duplicate_count = max(0, len(with_link_rows) - inserted_count - db_failed_count)
+    duplicate_count = max(0, len(incoming_by_key) - inserted_count - db_failed_count)
 
     return {
         "inserted_count": inserted_count,
@@ -609,26 +729,24 @@ def insert_events_batch(records: list[dict[str, Any]]) -> dict[str, Any]:
         "existing_incomplete_ids": existing_incomplete_ids,
         "matched_ids": matched_ids,
         "enrichment_targets": enrichment_targets,
-        "skipped_no_link_count": skipped_no_link_count,
-        "skipped_no_date_count": skipped_no_date_count,
+        "skipped_no_link_count": 0,
+        "skipped_no_date_count": 0,
         "failed_events": failed_events,
     }
 
 
 def get_events_pending_enrichment(event_ids: list[int] | None = None) -> list[dict[str, Any]]:
-    """Queries PostgreSQL for events needing enrichment (valid registration_link, NULL or incomplete event_information)."""
+    """Fetch requested events or find incomplete events for a background retry."""
+    columns = ", ".join(EVENT_COLUMNS)
     with get_cursor(dict_cursor=True) as cur:
         if event_ids is not None:
             if not event_ids:
                 return []
             cur.execute(
                 f"""
-                SELECT id, event_name, registration_link
+                SELECT {columns}
                 FROM events
                 WHERE id = ANY(%s)
-                  AND registration_link IS NOT NULL
-                  AND registration_link <> ''
-                  AND {_INCOMPLETE_EVENT_INFO_SQL}
                 ORDER BY id ASC
                 """,
                 (event_ids,),
@@ -636,30 +754,102 @@ def get_events_pending_enrichment(event_ids: list[int] | None = None) -> list[di
         else:
             cur.execute(
                 f"""
-                SELECT id, event_name, registration_link
+                SELECT {columns}
                 FROM events
-                WHERE registration_link IS NOT NULL
-                  AND registration_link <> ''
-                  AND {_INCOMPLETE_EVENT_INFO_SQL}
+                WHERE {_PENDING_ENRICHMENT_SQL}
                 ORDER BY id ASC
                 """
             )
         return [dict(r) for r in cur.fetchall()]
 
 
-def update_event_information(event_id: int, event_information: str) -> bool:
-    """
-    Updates ONLY the `event_information` column for the specified event `id`.
-    Never creates a duplicate row or modifies basic event columns.
-    """
+def clear_unusable_event_information(event_ids: list[int]) -> None:
+    """Replace empty values and recognizable placeholders after the last attempt."""
     with get_cursor() as cur:
         cur.execute(
             """
             UPDATE events
-            SET event_information = %s
-            WHERE id = %s
+            SET event_information = NULL
+            WHERE id = ANY(%s)
+              AND event_information IS NOT NULL
+              AND (
+                  BTRIM(event_information) = ''
+                  OR LOWER(BTRIM(event_information)) = 'no additional sections extracted.'
+                  OR BTRIM(event_information) ~* %s
+              )
             """,
-            (event_information, event_id),
+            (event_ids, r"^Page Title:[^\r\n]*$"),
+        )
+        cur.execute("SELECT id, event_information FROM events WHERE id = ANY(%s) AND event_information ~* %s FOR UPDATE",
+                    (event_ids, _STORED_ERROR_PATTERN))
+        invalid_ids = [event_id for event_id, info in cur.fetchall() if is_error_only_information(info)]
+        if invalid_ids:
+            cur.execute("UPDATE events SET event_information = NULL WHERE id = ANY(%s)", (invalid_ids,))
+
+
+def update_event_information(
+    event_id: int, event_information: str | None, *, old_link: str | None = None, recovered_link: str | None = None,
+    fields: dict[str, Any] | None = None, clear_invalid_link: bool = False,
+) -> bool:
+    """Fill missing event fields by ID and replace a stale link only after checking ownership."""
+    assignments: list[str] = []
+    improvements: list[str] = []
+    params: list[Any] = []
+    for field in _ENRICHABLE_FIELDS:
+        value = _normalized_event_value(field, (fields or {}).get(field))
+        if value is None:
+            continue
+        assignments.append(f"{field} = COALESCE({field}, %s)")
+        improvements.append(f"{field} IS NULL")
+        params.append(value)
+    valid_information = not _is_incomplete_event_information(event_information)
+    valid_source_information = (event_information and event_information.startswith("## Source listing\n")
+                                and not is_error_only_information(event_information))
+    link_change = recovered_link is not None or (clear_invalid_link and old_link is not None)
+    if recovered_link is not None:
+        recovered_link = _normalized_event_value("registration_link", recovered_link)
+        if recovered_link is None:
+            return False
+    if link_change:
+        assignments.append("registration_link = %s")
+        improvements.append("registration_link IS DISTINCT FROM %s")
+        params.append(recovered_link)
+    if not assignments and not (valid_information or valid_source_information):
+        return False
+    with get_cursor() as cur:
+        if recovered_link is not None:
+            # Use the same lock as batch insertion so two writers cannot claim one link.
+            cur.execute("LOCK TABLE events IN SHARE ROW EXCLUSIVE MODE")
+            aliases = _expand_link_aliases([recovered_link.rstrip("/")])
+            cur.execute(
+                "SELECT 1 FROM events WHERE id <> %s AND RTRIM(registration_link, '/') = ANY(%s) LIMIT 1",
+                (event_id, aliases),
+            )
+            if cur.fetchone():
+                return False
+        if valid_information or valid_source_information:
+            # Keep meaningful content even if a legacy page also saved an error banner.
+            cur.execute("SELECT event_information FROM events WHERE id = %s AND event_information ~* %s FOR UPDATE",
+                        (event_id, _STORED_ERROR_PATTERN))
+            prior = cur.fetchone()
+            needs_content = _INCOMPLETE_EVENT_INFO_SQL if valid_information else "event_information IS NULL"
+            if prior:
+                needs_content = "TRUE" if is_error_only_information(prior[0]) else "FALSE"
+            assignments.append(f"event_information = CASE WHEN {needs_content} THEN %s ELSE event_information END")
+            improvements.append(needs_content)
+            params.append(event_information)
+        params.append(event_id)
+        link_guard = ""
+        if link_change:
+            link_guard = " AND registration_link IS NOT DISTINCT FROM %s"
+            params.extend((old_link, recovered_link))
+        cur.execute(
+            f"""
+            UPDATE events
+            SET {', '.join(assignments)}
+            WHERE id = %s{link_guard} AND ({' OR '.join(improvements)})
+            """,
+            params,
         )
         return cur.rowcount > 0
 

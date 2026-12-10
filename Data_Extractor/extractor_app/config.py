@@ -37,6 +37,7 @@ USER_AGENT = (
 )
 LISTING_TIMEOUT_SECONDS = 35
 MAX_SCROLLS = 100
+MAX_LISTING_PAGES = max(1, int(os.getenv("MAX_LISTING_PAGES", "10")))
 
 # Record-Exporter enrichment settings
 PAGE_FETCH_TIMEOUT_SECONDS = 20.0
