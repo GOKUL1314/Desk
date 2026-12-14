@@ -4,22 +4,26 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
-from extractor_app.config import MAX_RECORDS_PER_EXPORT
-from extractor_app.db.repository import get_events_by_ids, list_events
-from extractor_app.record_exporter.exporters import get_exporter
-from extractor_app.record_exporter.exporters.base import event_row_to_display_dict
-from extractor_app.record_exporter.page_scraper import parse_event_information
-from extractor_app.record_exporter.zip_builder import build_zip
-from extractor_app.schemas import ExportRequest
+from app.config import MAX_RECORDS_PER_EXPORT
+from app.db.migrations import apply_migrations
+from app.db.repository import get_events_by_ids, list_events
+from app.record_exporter.exporters import get_exporter
+from app.record_exporter.exporters.base import event_row_to_display_dict
+from app.record_exporter.page_scraper import parse_event_information
+from app.record_exporter.zip_builder import build_zip
+from app.schemas import ExportRequest
 
 router = APIRouter()
 
 
 @router.post("/export/{fmt}")
-async def export_events(fmt: str, req: ExportRequest) -> Response:
+async def export_events(fmt: str, req: ExportRequest, request: Request) -> Response:
+    if getattr(request.app.state, "migration_error", None):
+        await asyncio.to_thread(apply_migrations)
+        request.app.state.migration_error = None
     try:
         exporter = get_exporter(fmt)
     except ValueError as exc:

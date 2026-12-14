@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from extractor_app import config
+from app import config
 
 
 class _SecretRedactingFilter(logging.Filter):

@@ -4,12 +4,13 @@ import re
 import unicodedata
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
 
-from extractor_app.data_extractor.date_utils import MONTH_MAP, WEEKDAY_MAP
+from app.data_extractor.date_utils import MONTH_MAP, WEEKDAY_MAP
 
 
 _AUXILIARY_LABEL = re.compile(
     r"^(?:(?:add|save) (?:this event )?to (?:my |your )?calendar|download (?:calendar|ics|ical)|"
     r"share(?: this event| event| on .+)?|copy (?:the )?link|see all|view all|load more|next(?: page)?|previous(?: page)?|"
+    r"list your event|hosting an event\?(?: .+)?|expand(?: record)?|event time options|see more(?: .+)?|"
     r"sign in|log in|sign up|home|menu)[.!]?$", re.I,
 )
 _AUXILIARY_PATHS = {"ical", "icalendar", "add-to-calendar", "calendar-download", "download-ics", "share", "sharer.php", "sharearticle"}
@@ -53,15 +54,52 @@ def is_event_name(value: str | None) -> bool:
                 and text.lower() not in (*WEEKDAY_MAP, "today", "tomorrow", "yesterday", "not found"))
 
 
+def is_event_navigation(url: str) -> bool:
+    """Recognize listing routes and mislabeled controls encountered in event records."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").removeprefix("www.")
+    except ValueError:
+        return False
+    path = unquote(parts.path).strip("/").lower()
+    return (
+        (host == "eventbrite.com" and path.split("/", 1)[0] in {"b", "d"})
+        or (host == "meetup.com" and path.endswith("/events/calendar"))
+    )
+
+
+def airtable_record_url(view_url: str, record_id: str = "") -> str | None:
+    """Resolve a record within Airtable's public shared view route."""
+    if not (url := resolve_event_link(view_url, "")):
+        return None
+    parts = urlsplit(url)
+    match = re.fullmatch(r"(/app[\w]+/shr[\w]+/tbl[\w]+/viw[\w]+)(?:/(rec[\w]+))?/?", parts.path, re.ASCII)
+    if parts.hostname != "airtable.com" or not match:
+        return None
+    if match[2] and record_id and match[2] != record_id:
+        return None
+    record = record_id or match[2] or ""
+    if re.fullmatch(r"rec[a-zA-Z0-9]+", record):
+        return parts._replace(path=f"{match[1]}/{record}", fragment="").geturl()
+    return None
+
+
 def resolve_event_detail_link(value: object, source_url: str, *labels: str) -> str | None:
     """Resolve a published detail link, excluding utility actions and navigation."""
     url = resolve_event_link(value, source_url)
-    if not url or any(_AUXILIARY_LABEL.fullmatch(" ".join(label.split())) for label in labels):
+    if not url or is_event_navigation(url) or any(_AUXILIARY_LABEL.fullmatch(" ".join(label.split())) for label in labels):
         return None
     parts = urlsplit(url)
+    try:
+        hostname = (parts.hostname or "").rstrip(".").encode("idna")
+    except UnicodeError:
+        return None
+    if len(hostname) > 253 or not re.fullmatch(rb"[a-zA-Z0-9_.:-]+", hostname):
+        return None
     path = unquote(parts.path).strip("/").lower()
     segments = path.split("/")
     if (segments[0] in _NAVIGATION_PATHS or _AUXILIARY_PATHS.intersection(segments)
+        or path in ("event/create", "events/create")
         or path.endswith((".ics", ".ical", ".icalendar")) or path.startswith("intent/tweet")
         or any(key.lower() in ("format", "output") and value.lower() in ("ics", "ical", "icalendar")
                or key.lower() == "action" and value.lower() == "template" and "calendar" in url.lower()

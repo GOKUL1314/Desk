@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import time
+from datetime import date, time
+import re
 from typing import Any, Awaitable, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
-from extractor_app.data_extractor.event_identity import event_name_key, event_url_key, resolve_event_link
-from extractor_app.data_extractor.fetcher import next_listing_page
-from extractor_app.data_extractor.instruction_parser import build_unified_event_plan
-from extractor_app.data_extractor.service import _extract_listing_pages, _parse_fetch_metadata, map_row_to_db_record
-from extractor_app.db.repository import (
+from app.config import MAX_LISTING_PAGES
+from app.data_extractor.event_identity import airtable_record_url, event_name_key, event_url_key, resolve_event_detail_link, resolve_event_link
+from app.data_extractor.fetcher import next_listing_page
+from app.data_extractor.instruction_parser import build_unified_event_plan
+from app.data_extractor.service import _extract_listing_pages, _parse_fetch_metadata, map_row_to_db_record
+from app.db.repository import (
+    _DETAIL_BACKFILL_FIELDS,
+    _is_incomplete_event_information,
     _to_db_date,
     _to_db_time,
     _ENRICHABLE_FIELDS,
@@ -20,27 +24,39 @@ from extractor_app.db.repository import (
     same_event_identity,
     update_event_information,
 )
-from extractor_app.record_exporter.content_quality import has_meaningful_details
-from extractor_app.record_exporter.page_scraper import EventPageDetails, fetch_many_page_details, format_event_information
-from extractor_app.schemas import PageDetails
-from extractor_app.utils.logger import logger
+from app.record_exporter.content_quality import has_meaningful_details, is_error_only_information
+from app.record_exporter.page_scraper import (
+    NO_MEANINGFUL_DETAILS,
+    SKIPPED_NAVIGATION,
+    EventPageDetails,
+    _HostRateLimiter,
+    _MAX_INLINE_RETRY_DELAY,
+    fetch_many_page_details,
+    format_event_information,
+)
+from app.schemas import PageDetails
+from app.utils.logger import logger
 
 
 def _source_event_links(source_url: str) -> list[tuple[dict[str, Any], set[str], int]]:
-    """Read the original source and a bounded chain of observed pagination links."""
+    """Read paginated listings and identify public detail routes published by their cards."""
     plan = build_unified_event_plan("Events")
     records = []
+    observed_routes: dict[tuple[str, str], set[str]] = {}
+    linkless_rows: list[tuple[dict[str, Any], dict[str, str]]] = []
     visited: set[str] = set()
+    source_host = urlsplit(source_url).netloc.lower()
     url: str | None = source_url
-    while url and url not in visited and len(visited) < 10:
+    while url and url not in visited and len(visited) < MAX_LISTING_PAGES:
         visited.add(url)
-        pages, _ = _extract_listing_pages([url], plan, None, force_render=(url == source_url))
+        pages, _ = _extract_listing_pages([url], plan, None, force_render=(url == source_url), paginate_api=True)
         next_url = None
         for html, rows, _, _ in reversed(pages[url]):
             for row in rows:
                 record = map_row_to_db_record(row, plan)
                 record["source_website"] = source_url
-                identifiers = {value.split(":", 1)[1] for value in row.data.get("__event_identifiers__", [])}
+                raw_identifiers = row.data.get("__event_identifiers__", [])
+                identifiers = {value.split(":", 1)[1] for value in raw_identifiers}
                 description = row.data.get("__event_description__")
                 if description and has_meaningful_details([("Source listing", description)], expected_name=record["event_name"] or ""):
                     record["event_information"] = f"## Source listing\n{description}"
@@ -49,9 +65,40 @@ def _source_event_links(source_url: str) -> list[tuple[dict[str, Any], set[str],
                 alternate = row.data.get("__observed_event_link__")
                 if alternate and alternate != record["registration_link"]:
                     records.append(({**record, "registration_link": alternate}, identifiers, 1))
+                route_tokens = {}
+                for kind in ("slug", "id"):
+                    tokens = {value.split(":", 1)[1] for value in raw_identifiers
+                              if re.fullmatch(rf"{kind}:[a-zA-Z0-9_-]+", value)}
+                    if len(tokens) == 1:
+                        route_tokens[kind] = tokens.pop()
+                if not route_tokens:
+                    continue
+                if not (record["registration_link"] or alternate):
+                    linkless_rows.append((record, route_tokens))
+                for link in (record["registration_link"], alternate):
+                    if not link:
+                        continue
+                    parts = urlsplit(link)
+                    if parts.netloc.lower() != source_host:
+                        continue
+                    parent, _, last_segment = parts.path.rstrip("/").rpartition("/")
+                    for kind, token in route_tokens.items():
+                        if last_segment == token:
+                            route = urlunsplit((parts.scheme, parts.netloc, parent + "/", "", ""))
+                            observed_routes.setdefault((kind, route), set()).add(token)
             base_url = _parse_fetch_metadata(html).get("final_url") or url
             next_url = next_url or next_listing_page(html, base_url)
         url = next_url
+    routes_by_kind = {
+        kind: [route for (route_kind, route), tokens in observed_routes.items() if route_kind == kind and len(tokens) >= 2]
+        for kind in ("slug", "id")
+    }
+    for record, route_tokens in linkless_rows:
+        for kind, token in route_tokens.items():
+            routes = routes_by_kind[kind]
+            if len(routes) == 1 and (candidate := resolve_event_detail_link(routes[0] + token, "")):
+                record["detail_candidate"] = candidate
+                break
     return records
 
 
@@ -106,6 +153,17 @@ def _match_source_event(
     return sorted(selected, key=lambda item: item[2], reverse=True)
 
 
+def _recovered_event_title_matches(expected: str | None, published: str | None) -> bool:
+    """Allow an event landing page to omit the series label from its listing title."""
+    actual = event_name_key(published)
+    if not actual:
+        return False
+    if actual == event_name_key(expected):
+        return True
+    _, separator, title = (expected or "").partition(":")
+    return bool(separator and len(actual.split()) >= 2 and actual == event_name_key(title))
+
+
 async def enrich_events_by_ids(
     event_ids: list[int] | None = None,
     on_progress: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
@@ -115,15 +173,22 @@ async def enrich_events_by_ids(
     registration_links = {int(row["id"]): row.get("registration_link") for row in pending}
     outcomes: dict[int, dict[str, Any]] = {}
     rate_limit_deadlines: dict[str, float] = {}
-    stats = {"enriched_count": 0, "failed_count": 0, "skipped_count": 0}
+    stats = {"enriched_count": 0, "updated_count": 0, "failed_count": 0, "skipped_count": 0, "skipped_no_link_count": 0}
 
     async def report(payload: dict[str, Any], *, retry: bool = False) -> None:
         event_id = payload["event_id"]
         previous = outcomes.get(event_id)
-        if previous:
-            stats[f"{previous['status']}_count"] -= 1
-        stats[f"{payload['status']}_count"] += 1
-        outcomes[event_id] = {key: payload[key] for key in ("status", "name", "url", "error")}
+        outcome = {key: payload[key] for key in ("status", "name", "url", "error", "missing_link")}
+        outcome["saved"] = payload["saved"] or bool(previous and previous["saved"])
+        outcomes[event_id] = outcome
+        for result, delta in ((previous, -1), (outcome, 1)):
+            if result is None:
+                continue
+            stats[f"{result['status']}_count"] += delta
+            if result["status"] == "enriched" and result["saved"]:
+                stats["updated_count"] += delta
+            if result["missing_link"]:
+                stats["skipped_no_link_count"] += delta
         if on_progress is not None:
             progress = {**payload, **stats}
             if retry:
@@ -131,28 +196,51 @@ async def enrich_events_by_ids(
             await on_progress(progress)
 
     if pending:
+        if on_progress is not None:
+            await on_progress({"completed": 0, "total": len(pending), **stats})
         await _enrich_events_once(pending, report, rate_limit_deadlines)
-    retry_targets = {
-        event_id: registration_links[event_id]
-        for event_id, outcome in outcomes.items() if outcome["status"] in ("failed", "skipped")
-    }
-    if retry_targets:
-        # The first pass may have repaired or cleared a registration link.
-        retry_rows = await asyncio.to_thread(get_events_pending_enrichment, list(retry_targets))
+    retry_ids = [
+        event_id
+        for event_id, outcome in outcomes.items() if outcome["status"] == "failed" or (
+            outcome["status"] == "skipped" and outcome["error"] not in (SKIPPED_NAVIGATION, NO_MEANINGFUL_DETAILS)
+        )
+    ]
+    if retry_ids:
+        # Reload by ID so the retry can use a repaired link or try source recovery.
+        retry_rows = await asyncio.to_thread(get_events_pending_enrichment, retry_ids)
+        retry_rows = [
+            row for row in retry_rows
+            if row.get("registration_link") or outcomes[int(row["id"])]["status"] == "failed"
+        ]
         if retry_rows:
+            now = asyncio.get_running_loop().time()
+            retry_waits = [
+                deadline - now
+                for row in retry_rows
+                if row.get("registration_link")
+                for deadline in (rate_limit_deadlines.get(_HostRateLimiter._host_key(str(row["registration_link"]))),)
+                if deadline is not None and 0 < (deadline - now) <= _MAX_INLINE_RETRY_DELAY
+            ]
+            if retry_waits:
+                await asyncio.sleep(min(retry_waits))
             if on_progress is not None:
                 await on_progress({"retry": True, "completed": 0, "total": len(retry_rows), **stats})
 
             async def report_retry(payload: dict[str, Any]) -> None:
                 await report(payload, retry=True)
 
-            await _enrich_events_once(retry_rows, report_retry, rate_limit_deadlines)
-            unresolved_ids = [int(row["id"]) for row in retry_rows if outcomes[int(row["id"])]["status"] != "enriched"]
-            if unresolved_ids:
-                try:
-                    await asyncio.to_thread(clear_unusable_event_information, unresolved_ids)
-                except Exception as exc:
-                    logger.warning("Could not clear unusable event information after enrichment retries: %s", exc)
+            await _enrich_events_once(retry_rows, report_retry, rate_limit_deadlines, final_attempt=True)
+
+    unresolved_ids = [
+        event_id
+        for event_id, outcome in outcomes.items()
+        if outcome["status"] != "enriched"
+    ]
+    if unresolved_ids:
+        try:
+            await asyncio.to_thread(clear_unusable_event_information, unresolved_ids)
+        except Exception as exc:
+            logger.warning("Could not clear unusable event information after enrichment: %s", exc)
 
     return {
         "total": len(pending),
@@ -162,12 +250,20 @@ async def enrich_events_by_ids(
              "url": outcome["url"] or registration_links[event_id] or "", "error": outcome["error"]}
             for event_id, outcome in outcomes.items() if outcome["status"] == "failed"
         ],
+        "skipped_items": [
+            {"id": event_id, "name": outcome["name"],
+             "url": outcome["url"] or registration_links[event_id] or "",
+             "reason": outcome["error"] or ("missing registration link" if outcome["missing_link"] else "skipped")}
+            for event_id, outcome in outcomes.items() if outcome["status"] == "skipped"
+        ],
     }
 
 
 async def _enrich_events_once(
     pending: list[dict[str, Any]], on_progress: Callable[[dict[str, Any]], Awaitable[None]],
     rate_limit_deadlines: dict[str, float],
+    *,
+    final_attempt: bool = False,
 ) -> None:
     """Enrich a single batch using the current registration links and source websites."""
 
@@ -180,6 +276,40 @@ async def _enrich_events_once(
     recovered_links: dict[int, str] = {}
     source_fields: dict[int, dict[str, Any]] = {}
     invalid_links: set[int] = set()
+    original_dates: dict[int, date] = {}
+    original_names: dict[int, str] = {}
+
+    async def fill_from_registration_page(
+        event: dict[str, Any], details: PageDetails, fetch_detail: Callable[..., Awaitable[PageDetails]],
+    ) -> PageDetails:
+        if not isinstance(details, EventPageDetails) or details.fetch_status != "ok" or not details.registration_destination:
+            return details
+        missing = [
+            field for field in _DETAIL_BACKFILL_FIELDS
+            if event.get(field) is None and not details.event_fields.get(field)
+        ]
+        name = event.get("event_name") or details.event_fields.get("event_name")
+        if not missing or not name:
+            return details
+
+        registration = await fetch_detail(
+            details.registration_destination,
+            expected_name=name,
+            expected_date=event.get("event_date") or details.event_fields.get("event_date"),
+        )
+        if isinstance(registration, EventPageDetails) and (
+            registration.fetch_status == "ok" or (
+                registration.verified_event and registration.fetch_status == NO_MEANINGFUL_DETAILS
+            )
+        ):
+            for field in missing:
+                if registration.event_fields.get(field):
+                    details.event_fields[field] = registration.event_fields[field]
+        return details
+
+    def _has_clean_fallback_details(candidate: PageDetails) -> bool:
+        formatted = format_event_information(candidate)
+        return formatted != "No additional sections extracted." and not is_error_only_information(formatted)
 
     async def recover_missing(
         event_id: int, details: PageDetails, fetch_detail: Callable[..., Awaitable[PageDetails]],
@@ -187,12 +317,61 @@ async def _enrich_events_once(
         event = rows_by_id[event_id]
         source = (event.get("source_website") or "").strip()
         status = details.fetch_status
-        if event.get("registration_link") and (
-            status in ("Could not fetch: HTTP 404", "Could not fetch: HTTP 410", "Could not fetch: page not found")
-            or (status.startswith("Could not fetch: invalid registration link") and "resolve hostname" not in status.lower())
-            or getattr(details, "wrong_occurrence", False)
+        if status == SKIPPED_NAVIGATION:
+            return details
+        airtable_link = airtable_record_url(event.get("registration_link") or "")
+        from_airtable = bool(airtable_link and airtable_link == airtable_record_url(details.url))
+        if from_airtable and isinstance(details, EventPageDetails) and details.verified_title_alias:
+            original_names[event_id] = event["event_name"]
+        if isinstance(details, EventPageDetails) and details.official_event_url and status != "ok":
+            stored_date = _to_db_date(event.get("event_date"))
+            official_date = details.official_event_date
+            name = details.title if from_airtable else event.get("event_name") or details.title
+            wrong_year = bool(
+                stored_date and official_date and stored_date.year != official_date.year
+                and (stored_date.month, stored_date.day) == (official_date.month, official_date.day)
+                and str(official_date.year) in event_name_key(name).split()
+            )
+            if details.verified_event or wrong_year or not details.wrong_occurrence:
+                destination = await fetch_detail(details.official_event_url, expected_name=name,
+                                                 expected_date=official_date or stored_date)
+                if isinstance(destination, EventPageDetails) and destination.fetch_status == "ok":
+                    dest_date = _to_db_date(destination.event_fields.get("event_date"))
+                    if not wrong_year or dest_date in (None, official_date):
+                        if wrong_year and stored_date:
+                            original_dates[event_id] = stored_date
+                            if official_date and dest_date is None:
+                                destination.event_fields["event_date"] = official_date.isoformat()
+                        if from_airtable:
+                            destination.event_fields.update(details.event_fields)
+                        matched_event = {**event, "event_name": name, "event_date": official_date if wrong_year else stored_date}
+                        return await fill_from_registration_page(matched_event, destination, fetch_detail)
+                if _has_clean_fallback_details(details):
+                    promoted = details.model_copy(update={"fetch_status": "ok"})
+                    return await fill_from_registration_page(event, promoted, fetch_detail)
+                if details.verified_event:
+                    if not from_airtable and destination.fetch_status not in (
+                        "ok", NO_MEANINGFUL_DETAILS, "Could not fetch: no matching event details",
+                        "Could not fetch: HTTP 404", "Could not fetch: HTTP 410", "Could not fetch: page not found",
+                    ):
+                        return destination
+                    return details
+            if _has_clean_fallback_details(details):
+                promoted = details.model_copy(update={"fetch_status": "ok"})
+                return await fill_from_registration_page(event, promoted, fetch_detail)
+            if details.wrong_occurrence:
+                status = "Could not fetch: no matching event details"
+                details = details.model_copy(update={"fetch_status": status})
+        if (
+            event.get("registration_link")
+            and _is_incomplete_event_information(event.get("event_information"))
+            and (
+                status in ("Could not fetch: HTTP 404", "Could not fetch: HTTP 410", "Could not fetch: page not found")
+                or (status.startswith("Could not fetch: invalid registration link") and "resolve hostname" not in status.lower())
+            )
         ):
             invalid_links.add(event_id)
+        details = await fill_from_registration_page(event, details, fetch_detail)
         fields = details.event_fields if isinstance(details, EventPageDetails) and status == "ok" else {}
         if status == "ok" and all(event.get(field) is not None or fields.get(field) for field in ("event_date", "event_name")):
             return details
@@ -212,20 +391,31 @@ async def _enrich_events_once(
                         source_fields[event_id][field] = values.pop()
             if status == "ok":
                 return details
-            links = list(dict.fromkeys(record["registration_link"] for record, _, _ in matches
-                                       if record.get("registration_link") and record["registration_link"] != event.get("registration_link")))
-            for link in links[:3]:
-                matched = source_fields.get(event_id, {})
-                replacement = await fetch_detail(
-                    link, expected_name=event.get("event_name") or matched.get("event_name"),
-                    expected_date=event.get("event_date") or matched.get("event_date"),
-                )
+            links = {record["registration_link"]: False for record, _, _ in matches
+                     if record.get("registration_link") and record["registration_link"] != event.get("registration_link")}
+            matched = source_fields.get(event_id, {})
+            name = event.get("event_name") or matched.get("event_name")
+            event_date = _to_db_date(event.get("event_date"))
+            for record, _, _ in matches:
+                candidate = record.get("detail_candidate")
+                if candidate and event_date and _to_db_date(record.get("event_date")) == event_date:
+                    if candidate != event.get("registration_link"):
+                        links.setdefault(candidate, True)
+            for link, inferred in list(links.items())[:3]:
+                replacement = await fetch_detail(link, expected_name=name, expected_date=event_date or matched.get("event_date"))
+                # Confirm inferred routes with the matched event metadata before claiming the link.
+                if inferred and not (
+                    isinstance(replacement, EventPageDetails) and replacement.verified_event
+                    and _recovered_event_title_matches(name, replacement.event_fields.get("event_name"))
+                    and _to_db_date(replacement.event_fields.get("event_date")) == event_date
+                ):
+                    continue
                 if replacement.fetch_status == "ok" or (
                     isinstance(replacement, EventPageDetails) and replacement.verified_event
-                    and replacement.fetch_status == "Could not fetch: no meaningful event details"
+                    and replacement.fetch_status == NO_MEANINGFUL_DETAILS
                 ):
                     recovered_links[event_id] = link
-                    return replacement
+                    return await fill_from_registration_page(event, replacement, fetch_detail)
         except Exception as exc:
             if status != "ok":
                 return details.model_copy(update={"fetch_status": f"{status}; source recovery failed: {exc}"})
@@ -240,35 +430,72 @@ async def _enrich_events_once(
         status = "skipped"
         err_msg: str | None = None
         info_text: str | None = None
+        event = rows_by_id[event_id]
+        old_link = event.get("registration_link")
+        stored_information = event.get("event_information")
 
         fields = dict(source_fields.get(event_id, {}))
         if isinstance(details, EventPageDetails) and (
-            details.fetch_status == "ok" or (details.verified_event and details.fetch_status.startswith("Could not fetch: no meaningful event details"))
+            details.fetch_status == "ok" or (details.verified_event and details.fetch_status.startswith(NO_MEANINGFUL_DETAILS))
         ):
             fields.update(details.event_fields)
-        if details.fetch_status == "ok" and details.sections:
+        if details.fetch_status == "ok" and (details.sections or details.title):
             info_text = format_event_information(details)
         else:
             info_text = fields.pop("event_information", None)
         recovered_link = recovered_links.get(event_id)
-        clear_invalid = event_id in invalid_links and not recovered_link
+        clear_invalid = final_attempt and event_id in invalid_links and not recovered_link
+        old_date = original_dates.get(event_id)
+        old_name = original_names.get(event_id)
+        new_information = (
+            _is_incomplete_event_information(stored_information) and not _is_incomplete_event_information(info_text)
+        )
         saved = False
         if info_text or fields or recovered_link or clear_invalid:
             try:
                 async with db_lock:
-                    old_link = rows_by_id[event_id].get("registration_link")
                     saved = await asyncio.to_thread(
                         update_event_information, event_id, info_text, old_link=old_link,
                         recovered_link=recovered_link, fields=fields, clear_invalid_link=clear_invalid,
+                        old_event_date=old_date, old_event_name=old_name, check_old_link=True,
                     )
-                    if not saved and recovered_link:
+                    if saved and new_information:
+                        stored_information = info_text
+                    elif not saved and recovered_link:
                         err_msg = "Recovered link belongs to another record or the original record changed."
-                        await asyncio.to_thread(update_event_information, event_id, info_text, fields=fields)
-            except Exception:
-                err_msg = f"Could not save enrichment for event id={event_id}."
+                    elif not saved and (new_information or old_date is not None or old_name is not None):
+                        current_rows = await asyncio.to_thread(get_events_pending_enrichment, [event_id])
+                        current = current_rows[0] if current_rows else {}
+                        stored_information = current.get("event_information")
+                        if (
+                            not current or current.get("registration_link") != old_link
+                            or (new_information and _is_incomplete_event_information(stored_information))
+                            or (old_date is not None and current.get("event_date") != _to_db_date(fields.get("event_date")))
+                            or (old_name is not None and current.get("event_name") != fields.get("event_name"))
+                        ):
+                            err_msg = "Verified enrichment could not be saved to the current event row."
+            except Exception as exc:
+                logger.error("Could not save enrichment for event id=%s: %s", event_id, exc)
+                err_detail = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+                err_msg = f"Could not save enrichment for event id={event_id}: {err_detail}"
 
-        if saved and info_text:
+        missing_link = details.fetch_status == "Could not fetch: missing registration link" and not err_msg
+        has_valid_info = not _is_incomplete_event_information(stored_information)
+        verified_field_save = bool(
+            saved and (
+                details.fetch_status == "ok"
+                or recovered_link
+                or (isinstance(details, EventPageDetails) and details.verified_event)
+            )
+        )
+        if not err_msg and (verified_field_save or (details.fetch_status == "ok" and has_valid_info)):
             status = "enriched"
+        elif missing_link:
+            status = "skipped"
+        elif not err_msg and (details.fetch_status == SKIPPED_NAVIGATION or (
+            isinstance(details, EventPageDetails) and details.verified_event and details.fetch_status == NO_MEANINGFUL_DETAILS
+        )):
+            err_msg = details.fetch_status
         elif err_msg or details.fetch_status != "ok":
             status = "failed"
             err_msg = err_msg or details.fetch_status
@@ -281,7 +508,9 @@ async def _enrich_events_once(
             "url": details.url,
             "status": status,
             "error": err_msg,
-            "event_information": info_text if saved else None,
+            "missing_link": missing_link,
+            "saved": saved,
+            "event_information": stored_information if status == "enriched" and has_valid_info else None,
         })
 
     await fetch_many_page_details(

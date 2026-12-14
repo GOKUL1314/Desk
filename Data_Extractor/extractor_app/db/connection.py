@@ -11,7 +11,7 @@ from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 
-from extractor_app import config
+from app import config
 
 
 class DatabaseConnectionError(RuntimeError):

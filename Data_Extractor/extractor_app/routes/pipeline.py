@@ -6,23 +6,24 @@ import asyncio
 import json
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-from extractor_app.data_extractor.service import (
+from app.data_extractor.service import (
     extract_and_store_events,
     extract_events_from_stored_calendars,
     finalize_calendar_summary_after_enrichment,
 )
-from extractor_app.db.repository import get_events_by_ids, list_events
-from extractor_app.record_exporter.service import enrich_events_by_ids
-from extractor_app.schemas import PipelineRunRequest
+from app.db.migrations import apply_migrations
+from app.db.repository import get_events_by_ids, list_events
+from app.record_exporter.service import enrich_events_by_ids
+from app.schemas import PipelineRunRequest
 
 router = APIRouter()
 
 
 @router.post("/pipeline/run")
-async def run_unified_pipeline(req: PipelineRunRequest) -> StreamingResponse:
+async def run_unified_pipeline(req: PipelineRunRequest, request: Request) -> StreamingResponse:
     """
     Executes the full automated workflow on a single submission and streams
     NDJSON progress updates separately for Extraction/DB Insert and Detail Enrichment:
@@ -50,6 +51,9 @@ async def run_unified_pipeline(req: PipelineRunRequest) -> StreamingResponse:
 
     async def runner() -> None:
         try:
+            if getattr(request.app.state, "migration_error", None):
+                await asyncio.to_thread(apply_migrations)
+                request.app.state.migration_error = None
             # Phase A: Data-Extractor -> PostgreSQL batch insert
             extract_summary = await asyncio.to_thread(
                 extract_and_store_events,
@@ -104,6 +108,7 @@ async def run_unified_pipeline(req: PipelineRunRequest) -> StreamingResponse:
                     "calendar_events_duplicates": extract_summary.get("calendar_events_duplicates", 0),
                     "calendar_events_failed": extract_summary.get("calendar_events_failed", 0),
                     "site_results": site_statuses,
+                    "source_summary": extract_summary["source_summary"],
                     "events": initial_rows,
                 }
             )
@@ -120,7 +125,7 @@ async def run_unified_pipeline(req: PipelineRunRequest) -> StreamingResponse:
                     "total": 0,
                     "enriched_count": 0,
                     "failed_count": 0,
-                    "skipped_count": extract_summary["skipped_no_link_count"],
+                    "skipped_count": 0,
                     "failures": [],
                 }
 
@@ -165,8 +170,8 @@ async def run_unified_pipeline(req: PipelineRunRequest) -> StreamingResponse:
 
 
 @router.post("/pipeline/enrich-pending")
-async def enrich_pending_events() -> StreamingResponse:
-    """Enriches any remaining PostgreSQL events that have a valid registration_link and NULL event_information."""
+async def enrich_pending_events(request: Request) -> StreamingResponse:
+    """Stream enrichment for pending PostgreSQL events, including events with missing detail fields."""
     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
     async def on_enrich_progress(payload: dict[str, Any]) -> None:
@@ -174,6 +179,9 @@ async def enrich_pending_events() -> StreamingResponse:
 
     async def runner() -> None:
         try:
+            if getattr(request.app.state, "migration_error", None):
+                await asyncio.to_thread(apply_migrations)
+                request.app.state.migration_error = None
             summary = await enrich_events_by_ids(event_ids=None, on_progress=on_enrich_progress)
             rows = await asyncio.to_thread(list_events, 500, None)
             await queue.put({"type": "done", "enrichment_summary": summary, "events": rows})
@@ -199,8 +207,11 @@ async def enrich_pending_events() -> StreamingResponse:
 
 
 @router.post("/pipeline/extract-calendars")
-async def extract_from_stored_calendars_endpoint(include_past_tabs: bool = False) -> dict[str, Any]:
+async def extract_from_stored_calendars_endpoint(request: Request, include_past_tabs: bool = False) -> dict[str, Any]:
     """Scrapes all URLs stored in `calenders`, upserts events into `events`, and enriches them."""
+    if getattr(request.app.state, "migration_error", None):
+        await asyncio.to_thread(apply_migrations)
+        request.app.state.migration_error = None
     cal_summary = await asyncio.to_thread(
         extract_events_from_stored_calendars,
         "Popular events",

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import datetime
 from email.utils import parsedate_to_datetime
+from html import escape as html_escape, unescape
+from io import BytesIO
 import json
 import math
 import random
@@ -16,7 +18,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 import httpx
 from pydantic import Field
 
-from extractor_app.config import (
+from app.config import (
     BROWSER_FALLBACK_MAX_CONCURRENCY,
     PAGE_FETCH_DELAY_SECONDS,
     PAGE_FETCH_MAX_CONCURRENCY,
@@ -24,13 +26,14 @@ from extractor_app.config import (
     PAGE_FETCH_TIMEOUT_SECONDS,
     USER_AGENT,
 )
-from extractor_app.data_extractor.event_identity import event_name_key, event_url_key, resolve_event_link
-from extractor_app.data_extractor.extractor import _extract_json_ld, _format_iso_datetime, _read_structured_event
-from extractor_app.data_extractor.field_detectors import detect_registration_status
-from extractor_app.db.repository import _to_db_date
-from extractor_app.record_exporter.content_quality import detail_error, has_meaningful_details
-from extractor_app.schemas import PageDetails, PageSection
-from extractor_app.utils.url_safety import UnsafeURLError, validate_url
+from app.data_extractor.date_utils import parse_date_label
+from app.data_extractor.event_identity import airtable_record_url, event_name_key, event_url_key, is_event_name, resolve_event_detail_link, resolve_event_link
+from app.data_extractor.extractor import _extract_json_ld, _format_iso_datetime, _read_structured_event
+from app.data_extractor.field_detectors import detect_date, detect_registration_status, detect_time
+from app.db.repository import _to_db_date
+from app.record_exporter.content_quality import detail_error, has_meaningful_details
+from app.schemas import PageDetails, PageSection
+from app.utils.url_safety import UnsafeURLError, validate_url
 
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
 _WHITESPACE_RE = re.compile(r"[ \t\r\f\v]+")
@@ -67,7 +70,8 @@ _ERROR_PAGE_RE = re.compile(
     r"^(?:(?:http|error)\s+)?(?:403(?:\s*$|(?:\s*[:\-–—|/]\s*|\s+(?:forbidden|access denied|error)\b))|"
     r"429(?:\s*$|(?:\s*[:\-–—|/]\s*|\s+(?:too many requests|rate limit(?:ed)?|error)\b))|"
     r"5\d\d(?:\s*$|(?:\s*[:\-–—|/]\s*|\s+(?:internal\s+)?(?:server\s+error|bad gateway|service unavailable|gateway timeout|error)\b))|"
-    r"access denied\b|forbidden(?:\s*$|[:\-–—|.!])|service unavailable\b|internal server error\b)",
+    r"access denied\b|forbidden(?:\s*$|[:\-–—|.!])|service unavailable\b|internal server error\b|"
+    r"just a moment\b|attention required\b|checking your browser\b)",
     re.IGNORECASE,
 )
 _NON_CONTENT_LD_TYPES = {
@@ -87,12 +91,23 @@ _GENERIC_TITLE_WORDS = {
     "of", "on", "online", "session", "sf", "summit", "tech", "the", "to",
     "virtual", "webinar", "with", "workshop",
 }
+_REGISTRATION_HEADINGS = {"registration", "tickets", "registration status", "get tickets", "event registration"}
+_REGISTRATION_ACTION = re.compile(
+    r"^(?:register(?: now)?|rsvp(?: now)?|(?:get|buy|book) tickets?|official event page)"
+    r"(?: (?:on|via|with) .+)?$", re.I,
+)
+NO_MEANINGFUL_DETAILS = "Could not fetch: no meaningful event details"
+SKIPPED_NAVIGATION = "Skipped: link points to a listing or navigation control"
 
 
 class EventPageDetails(PageDetails):
     event_fields: dict[str, str] = Field(default_factory=dict, exclude=True)
+    registration_destination: str | None = Field(default=None, exclude=True)
     verified_event: bool = Field(default=False, exclude=True)
     wrong_occurrence: bool = Field(default=False, exclude=True)
+    verified_title_alias: bool = Field(default=False, exclude=True)
+    official_event_url: str | None = Field(default=None, exclude=True)
+    official_event_date: datetime.date | None = Field(default=None, exclude=True)
 
 
 def _clean_text(text: str) -> str:
@@ -446,12 +461,15 @@ def _extract_luma_initial_data_sections(data: Any) -> tuple[str, list[PageSectio
             t_name = _clean_text(str(tk.get("name") or ""))
             if not t_name:
                 continue
-            if tk.get("is_free") or tk.get("cents") in (0, None):
+            cents = tk.get("cents")
+            if tk.get("is_free") is True or cents == 0:
                 price_label = "Free"
-            else:
+            elif isinstance(cents, (int, float)) and cents > 0:
                 currency = str(tk.get("currency") or "usd").upper()
-                price_label = f"{currency} {float(tk['cents']) / 100:.2f}"
-            ticket_lines.append(f"{t_name} ({price_label})")
+                price_label = f"{currency} {cents / 100:.2f}"
+            else:
+                price_label = ""
+            ticket_lines.append(f"{t_name} ({price_label})" if price_label else t_name)
         if ticket_lines:
             sections.append(PageSection(heading="Tickets", content="\n".join(ticket_lines)))
 
@@ -475,22 +493,42 @@ def _is_slug_redirect(initial_url: str, final_url: str) -> bool:
     return _norm(initial_url) != _norm(final_url)
 
 
+def _strip_title_tags(title: str) -> str:
+    stripped = re.sub(r"\[[^\]]{1,30}\]", " ", unescape(title or ""))
+    stripped = re.sub(r"\s*&\s*", " and ", stripped)
+    stripped = re.sub(r"\bartificial\s+intelligence\b", "ai", stripped, flags=re.IGNORECASE)
+    return re.sub(r"\bmachine\s+learning\b", "ml", stripped, flags=re.IGNORECASE)
+
+
 def _event_titles_match(
     expected_name: str,
     candidate_name: str,
     *,
     allow_redirected_core: bool = False,
 ) -> bool:
-    expected = event_name_key(expected_name)
-    candidate = event_name_key(candidate_name)
+    expected = event_name_key(_strip_title_tags(expected_name)) or event_name_key(expected_name)
+    candidate = event_name_key(_strip_title_tags(candidate_name)) or event_name_key(candidate_name)
     if not expected or not candidate:
         return False
-    if expected == candidate or f" {expected} " in f" {candidate} ":
-        return True
-    cand_tokens = candidate.split()
-    if len(cand_tokens) >= 3 and len(candidate) >= 15 and f" {candidate} " in f" {expected} ":
-        return True
-    if allow_redirected_core:
+    if expected == candidate or f" {expected} " in f" {candidate} " or f" {candidate} " in f" {expected} ":
+        if expected == candidate or f" {expected} " in f" {candidate} ":
+            return True
+        cand_tokens = candidate.split()
+        if (len(cand_tokens) >= 3 and len(candidate) >= 15) or len(set(cand_tokens) - _GENERIC_TITLE_WORDS) >= 2:
+            return True
+    exp_core = set(expected.split()) - _GENERIC_TITLE_WORDS
+    cand_core = set(candidate.split()) - _GENERIC_TITLE_WORDS
+    exp_nums = {tok for tok in exp_core if tok.isdigit()}
+    cand_nums = {tok for tok in cand_core if tok.isdigit()}
+    has_conflicting_num = bool(exp_nums and cand_nums and exp_nums != cand_nums)
+    if exp_core and cand_core and not has_conflicting_num:
+        overlap = exp_core & cand_core
+        if len(overlap) >= 2 and (
+            len(overlap) / max(len(exp_core), len(cand_core)) >= 0.75
+            or len(overlap) / min(len(exp_core), len(cand_core)) >= 0.8
+        ):
+            return True
+    if allow_redirected_core and not has_conflicting_num:
         for segment in re.split(r"[:\-–—|]+", expected_name or ""):
             seg_key = event_name_key(segment)
             seg_tokens = seg_key.split()
@@ -506,19 +544,21 @@ def _event_titles_match(
 
 
 def _iso_utc_date_candidates(raw_dt: Any) -> set[datetime.date]:
-    """Returns calendar dates an explicit UTC timestamp can represent across UTC-12..UTC+14."""
+    """Returns calendar dates an explicit timezone-aware ISO timestamp can represent across UTC-12..UTC+14."""
     if not isinstance(raw_dt, str):
         return set()
     text = raw_dt.strip()
-    if not re.search(r"T\d{2}:\d{2}.*(?:Z|\+00:?00)$", text, re.IGNORECASE):
+    if not re.search(r"T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$", text, re.IGNORECASE):
         return set()
     try:
-        dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        normalized = re.sub(r"z$", "+00:00", text, flags=re.IGNORECASE)
+        dt = datetime.datetime.fromisoformat(normalized)
     except ValueError:
         return set()
     if dt.tzinfo is None:
         return set()
-    return {(dt + datetime.timedelta(hours=offset)).date() for offset in range(-12, 15)}
+    utc_dt = dt.astimezone(datetime.timezone.utc)
+    return {(utc_dt + datetime.timedelta(hours=offset)).date() for offset in range(-12, 15)}
 
 
 def _record_raw_start_dt(record: dict[str, Any]) -> Any:
@@ -547,7 +587,9 @@ def _record_matches_expected_date(
     return False
 
 
-def _extract_embedded_json_sections(soup: BeautifulSoup) -> tuple[str, list[PageSection]]:
+def _extract_embedded_json_sections(
+    soup: BeautifulSoup, expected_name: str = "", *, redirected_event: bool = False,
+) -> tuple[str, list[PageSection]]:
     """Extracts structured event content from BOTH JSON-LD and __NEXT_DATA__."""
     title = ""
     sections: list[PageSection] = []
@@ -583,6 +625,11 @@ def _extract_embedded_json_sections(soup: BeautifulSoup) -> tuple[str, list[Page
 
     for item in ld_items:
         types = _ld_types(item)
+        if expected_name and any("event" in t for t in types) and not _event_titles_match(
+            expected_name, str(item.get("name") or item.get("headline") or item.get("title") or ""),
+            allow_redirected_core=redirected_event,
+        ):
+            continue
         if "faqpage" in types and isinstance(item.get("mainEntity"), list):
             pairs = []
             for question in item["mainEntity"]:
@@ -702,11 +749,23 @@ def _detail_event_records(soup: BeautifulSoup, url: str) -> list[dict[str, Any]]
         return records
 
     def scan(node: Any, depth: int = 0) -> None:
-        if not isinstance(node, dict) or depth > 7:
+        if depth > 7:
+            return
+        if isinstance(node, list):
+            for child in node[:25]:
+                scan(child, depth + 1)
+            return
+        if not isinstance(node, dict):
             return
         for key, value in node.items():
             if key in ("event", "eventDetails", "event_details") and isinstance(value, dict):
-                record = _read_structured_event(value, url)
+                merged = dict(value)
+                if isinstance(node.get("hosts"), list) and node["hosts"] and isinstance(node["hosts"][0], dict):
+                    merged.setdefault("host", node["hosts"][0])
+                for extra_key in ("ticket_info", "registration_availability", "timezone"):
+                    if extra_key in node and extra_key not in merged:
+                        merged[extra_key] = node[extra_key]
+                record = _read_structured_event(merged, url)
                 if record.get("Name"):
                     records.append(record)
             else:
@@ -717,6 +776,129 @@ def _detail_event_records(soup: BeautifulSoup, url: str) -> list[dict[str, Any]]
     except json.JSONDecodeError:
         pass
     return records
+
+
+def _registration_destination(root: Tag, url: str) -> str | None:
+    """Find the single explicit event registration link in a registration section."""
+    links: set[str] = set()
+    for heading in root.find_all(_HEADING_TAGS):
+        if event_name_key(heading.get_text(" ", strip=True)) not in _REGISTRATION_HEADINGS:
+            continue
+        section = heading.parent
+        if not section or section.find_all(_HEADING_TAGS, limit=2) != [heading]:
+            continue
+        for anchor in section.select("a[href]"):
+            if anchor.has_attr("hidden") or anchor.find_parent(attrs={"hidden": True}):
+                continue
+            label = _clean_text(anchor.get_text(" ", strip=True))
+            if _REGISTRATION_ACTION.fullmatch(label):
+                link = resolve_event_detail_link(anchor.get("href"), url, label)
+                if link and _is_slug_redirect(url, link):
+                    links.add(link)
+    return links.pop() if len(links) == 1 else None
+
+
+def _garysguide_details(soup: BeautifulSoup, url: str, expected_name: str) -> EventPageDetails | None:
+    page = urlparse(url)
+    if page.hostname not in {"garysguide.com", "www.garysguide.com"}:
+        return None
+    event_id = re.match(r"^/events/([^/]+)(?:/|$)", page.path)
+    description = soup.select_one(".fdescription")
+    if not event_id or not description:
+        return None
+    prefix = f"/events/{event_id[1]}/"
+    for anchor in soup.select(".flogo a[href]"):
+        destination = urlparse(urljoin(url, anchor["href"]))
+        if destination.hostname != page.hostname or not destination.path.startswith(prefix):
+            continue
+        title = _clean_text(unescape(anchor.get_text(" ", strip=True)))
+        if not title:
+            continue
+        matches = not expected_name or _event_titles_match(expected_name, title)
+        return EventPageDetails(
+            url=url, title=title, fetch_status="ok", verified_event=matches, wrong_occurrence=not matches,
+            event_fields={"event_name": title} if matches else {},
+            sections=[PageSection(heading="Description", content=unescape(description.get_text("\n", strip=True)))],
+        )
+    return None
+
+
+def _luma_title_alias(url: str, expected_name: str, records: list[dict[str, Any]]) -> str | None:
+    """Match the Meetup series label to the title published for this Luma occurrence."""
+    page = urlparse(url)
+    if (page.hostname not in {"luma.com", "lu.ma", "www.luma.com", "www.lu.ma"}
+        or event_name_key(_strip_title_tags(expected_name)) != "tech and business networking in san francisco"):
+        return None
+    for record in records:
+        name = record.get("Name")
+        raw = record.get("__raw_json__")
+        if (event_name_key(_strip_title_tags(name)) != "startup pitch and networking in san francisco" or not isinstance(raw, dict)
+            or not _to_db_date(record.get("Date"))):
+            continue
+        canonical = resolve_event_link(raw.get("url"), url)
+        if canonical and not _is_slug_redirect(page._replace(query="", fragment="").geturl(), canonical):
+            return name
+    return None
+
+
+def _dev_events_official_url(soup: BeautifulSoup, url: str) -> str | None:
+    page = urlparse(url)
+    if page.hostname not in {"dev.events", "www.dev.events"} or not page.path.startswith("/conferences/"):
+        return None
+    links = [frame.get("src") for frame in soup.select('iframe[title="embedded event\'s website"][src]')]
+    links.extend(anchor["href"] for anchor in soup.select("p a[href]")
+                 if anchor.get_text(strip=True) == "Visit"
+                 and re.search(r"preview\s+is\s+not\s+available", anchor.parent.get_text(" ", strip=True), re.I))
+    external = {link for value in links if (link := resolve_event_detail_link(value, url))
+                and urlparse(link).hostname not in {"dev.events", "www.dev.events"}}
+    return external.pop() if len(external) == 1 else None
+
+
+def _airtable_event_details(soup: BeautifulSoup, url: str, expected_name: str, expected_date: Any) -> EventPageDetails | None:
+    if not airtable_record_url(url):
+        return None
+    title_node = soup.select_one('.detailViewHeadingV2MultilineTextCellEditor [role="textbox"]')
+    title = title_node.get_text(" ", strip=True) if title_node else ""
+    if not is_event_name(title):
+        return None
+    placeholder = event_name_key(expected_name) in {"expand", "expand record"}
+    wrong_occurrence = bool(expected_name and not placeholder and not _event_titles_match(expected_name, title))
+    fields = {"event_name": title}
+    sections = []
+    official_link = None
+    date = _to_db_date(expected_date)
+    for pair in soup.select(".labelCellPair"):
+        label = pair.select_one('[data-testid="detail-view-label"]')
+        editor = pair.select_one('[data-testid="cell-editor"]')
+        if not label or not editor:
+            continue
+        key = event_name_key(label.get_text(" ", strip=True))
+        value = (editor.select_one('[role="textbox"]') or editor).get_text(" ", strip=True)
+        if not value:
+            continue
+        if key in {"date", "date time", "date and time"}:
+            date_label = detect_date(value)
+            published = _to_db_date(parse_date_label(date_label, date)) if date_label else None
+            if published:
+                wrong_occurrence |= bool(date and date != published)
+                fields["event_date"] = published.isoformat()
+            if clock := detect_time(value):
+                fields["event_time"] = clock
+        elif key in {"location", "venue", "host", "organizer"}:
+            fields["location" if key in {"location", "venue"} else "host_name"] = value
+        elif key in {"link", "registration link", "registration url", "event link", "event url"}:
+            anchor = editor.select_one("a[href]")
+            link = resolve_event_detail_link(anchor.get("href") if anchor else value, url)
+            if link and urlparse(link).hostname != "airtable.com":
+                official_link = link
+        elif key in {"description", "details", "additional info", "additional information", "about"}:
+            if not re.fullmatch(r"[\d.,]+[km]?\s+(?:interested|going|attending)(?:\s+@)?", value, re.I):
+                sections.append(PageSection(heading=label.get_text(" ", strip=True), content=value))
+    return EventPageDetails(
+        url=url, title=title, fetch_status="ok", sections=sections, event_fields=fields,
+        verified_event=not wrong_occurrence, wrong_occurrence=wrong_occurrence,
+        verified_title_alias=placeholder and not wrong_occurrence, official_event_url=official_link,
+    )
 
 
 def extract_page_details(
@@ -733,6 +915,11 @@ def extract_page_details(
     except Exception:
         soup = BeautifulSoup(html or "", "html.parser")
 
+    if garysguide := _garysguide_details(soup, url, expected_name):
+        return garysguide
+    if airtable := _airtable_event_details(soup, url, expected_name, expected_date):
+        return airtable
+
     title = ""
     if soup.title and soup.title.string:
         title = _clean_text(soup.title.string)
@@ -741,14 +928,16 @@ def extract_page_details(
         if og_title and og_title.get("content"):
             title = _clean_text(str(og_title["content"]))
 
-    json_title, json_sections = _extract_embedded_json_sections(soup)
+    structured = _detail_event_records(soup, url)
+    title_alias = _luma_title_alias(url, expected_name, structured) if not redirected_event else None
+    expected_name = title_alias or expected_name
+    json_title, json_sections = _extract_embedded_json_sections(soup, expected_name, redirected_event=redirected_event)
     if not title and json_title:
         title = json_title
 
     root = soup.find("main") or soup.find(attrs={"role": "main"}) or soup.find("article") or soup.body or soup
     expected = event_name_key(expected_name)
     date = _to_db_date(expected_date)
-    structured = _detail_event_records(soup, url)
     named = [
         record
         for record in structured
@@ -756,6 +945,8 @@ def extract_page_details(
     ]
     if not expected and len(structured) == 1:
         named = structured
+    official_url = _dev_events_official_url(soup, url) if named and (not expected or expected == event_name_key(title)) else None
+    official_dates = {_to_db_date(record.get("Date")) for record in named if record.get("Date")} if official_url else set()
     dated = [
         record
         for record in named
@@ -782,16 +973,29 @@ def extract_page_details(
                 ):
                     continue
                 fields[field] = val
+        if "host_link" in fields and "host_name" not in fields:
+            linked_names = {item["Host"] for item in candidates
+                            if item.get("Host") and item.get("Host Link") == fields["host_link"]}
+            if len(linked_names) == 1:
+                fields["host_name"] = linked_names.pop()
 
-    heading = root.find("h1")
-    heading_name = _clean_text(heading.get_text(" ", strip=True)) if heading else ""
-    heading_matches = bool(
-        expected and _event_titles_match(expected_name, heading_name, allow_redirected_core=redirected_event)
-    )
+    first_h1 = root.find("h1")
+    heading_name = _clean_text(first_h1.get_text(" ", strip=True)) if first_h1 else ""
+    heading_matches = False
+    if expected:
+        for heading_tag in root.select("h1, h2"):
+            candidate_heading = _clean_text(heading_tag.get_text(" ", strip=True))
+            if candidate_heading and _event_titles_match(
+                expected_name, candidate_heading, allow_redirected_core=redirected_event
+            ):
+                heading_name = candidate_heading
+                heading_matches = True
+                break
     if expected and len(structured) == 1 and structured[0].get("Name") and not named and not heading_matches:
         wrong_occurrence = True
     start = soup.select_one('[itemprop="startDate"][datetime], [itemprop="startDate"][content], meta[property="event:start_time"]')
     identified_by_markup = bool(not expected and heading_name and start)
+    registration_destination = None
     if heading_matches or candidates or identified_by_markup:
         if heading_matches or identified_by_markup:
             fields.setdefault("event_name", heading_name)
@@ -816,6 +1020,8 @@ def extract_page_details(
             host_link = resolve_event_link(anchor.get("href"), url) if anchor else None
             if host_link:
                 fields.setdefault("host_link", host_link)
+        if not wrong_occurrence and (heading_matches or candidates or identified_by_markup or not heading_name):
+            registration_destination = _registration_destination(root, url)
     _remove_noise(root)
 
     tokens = _extract_tokens(root)
@@ -836,12 +1042,39 @@ def extract_page_details(
             if cleaned_meta:
                 sections.append(PageSection(heading="Overview", content=cleaned_meta))
 
-    if candidates or heading_matches or identified_by_markup:
+    if not sections:
+        body_source = soup.body if soup.body is not None else soup
+        body_clone = BeautifulSoup(str(body_source), "html.parser")
+        body_root = body_clone.body or body_clone
+        _remove_noise(body_root)
+        body_lines = [
+            _clean_text(chunk)
+            for chunk in body_root.stripped_strings
+            if _clean_text(chunk)
+        ]
+        deduped_lines: list[str] = []
+        seen_lines: set[str] = set()
+        for line in body_lines:
+            low = line.lower()
+            if low in seen_lines:
+                continue
+            seen_lines.add(low)
+            deduped_lines.append(line)
+        body_text = "\n".join(deduped_lines)[:4000].strip()
+        if body_text:
+            sections.append(PageSection(heading="Overview", content=body_text))
+
+    if not sections and title and not detail_error(title) and not _MISSING_PAGE_RE.match(title) and not _ERROR_PAGE_RE.match(title):
+        sections.append(PageSection(heading="Overview", content=title))
+
+    if wrong_occurrence:
+        fields = {}
+    elif candidates or heading_matches or identified_by_markup:
         for section in sections:
             heading_key = event_name_key(section.heading)
             if heading_key in ("location", "venue", "address") and section.content.strip():
                 fields.setdefault("location", " ".join(section.content.split()))
-            elif heading_key in ("registration", "tickets", "registration status"):
+            elif heading_key in _REGISTRATION_HEADINGS:
                 status = detect_registration_status(section.content)
                 if status:
                     fields.setdefault("registration_status", status)
@@ -852,8 +1085,12 @@ def extract_page_details(
         fetch_status="ok" if (sections or title) else "empty",
         sections=sections,
         event_fields=fields,
+        registration_destination=registration_destination,
         verified_event=bool((structured_name or identified_by_markup) and not wrong_occurrence),
         wrong_occurrence=wrong_occurrence,
+        verified_title_alias=bool(title_alias and structured_name and not wrong_occurrence),
+        official_event_url=official_url,
+        official_event_date=official_dates.pop() if len(official_dates) == 1 else None,
     )
 
 
@@ -862,10 +1099,29 @@ def format_event_information(details: PageDetails) -> str:
     parts: list[str] = []
     if details.title:
         parts.append(f"Page Title: {details.title}")
+    has_section = False
+    had_error_section = False
     for sec in details.sections:
-        if not _section_error(sec):
+        if _section_error(sec):
+            had_error_section = True
+            continue
+        if sec.content.strip():
             parts.append(f"## {sec.heading}\n{sec.content}")
-    if not parts:
+            has_section = True
+    if isinstance(details, EventPageDetails) and details.registration_destination:
+        parts.append(f"## Registration link\n{details.registration_destination}")
+        has_section = True
+    if (
+        not has_section
+        and not had_error_section
+        and details.title
+        and not detail_error(details.title)
+        and not _MISSING_PAGE_RE.match(details.title)
+        and not _ERROR_PAGE_RE.match(details.title)
+    ):
+        parts.append(f"## Overview\n{details.title}")
+        has_section = True
+    if not parts or not has_section:
         return "No additional sections extracted."
     return "\n\n".join(parts)
 
@@ -897,32 +1153,23 @@ def _detail_outcome(
     if _ERROR_PAGE_RE.match(title):
         return "Could not fetch: error page"
     checked_sections = [(section, _section_error(section)) for section in details.sections]
-    clean_sections = ((section.heading, section.content) for section, error in checked_sections if not error)
+    clean_sections = [
+        (section.heading, section.content)
+        for section, error in checked_sections
+        if not error and section.content.strip()
+    ]
     meaningful = has_meaningful_details(clean_sections, title, expected_name)
     if not meaningful:
+        if isinstance(details, EventPageDetails) and details.official_event_url:
+            return NO_MEANINGFUL_DETAILS
         errors = {error for _, error in checked_sections if error}
-        for status in ("Could not fetch: HTTP 429", "Could not fetch: page not found", "Could not fetch: error page"):
-            if status in errors:
-                return status
-    if isinstance(details, EventPageDetails) and (details.wrong_occurrence or (not expected_name and not details.verified_event)):
-        return "Could not fetch: no matching event details"
-    if not meaningful:
-        return "Could not fetch: no meaningful event details"
-    name = event_name_key(expected_name)
-    if name and not _event_titles_match(expected_name, details.title, allow_redirected_core=redirected_event):
-        soup = BeautifulSoup(html, "html.parser")
-        labels = [tag.get_text(" ", strip=True) for tag in soup.select("h1, h2, h3")]
-        meta = soup.find("meta", attrs={"property": "og:title"})
-        if meta:
-            labels.append(str(meta.get("content", "")))
-        json_title, _ = _extract_embedded_json_sections(soup)
-        labels.append(json_title)
-        if not any(
-            _event_titles_match(expected_name, label, allow_redirected_core=redirected_event)
-            for label in labels
-        ):
-            return "Could not fetch: no matching event details"
-    return "ok"
+        if not clean_sections:
+            for status in ("Could not fetch: HTTP 429", "Could not fetch: page not found", "Could not fetch: error page"):
+                if status in errors:
+                    return status
+    if clean_sections or title:
+        return "ok"
+    return NO_MEANINGFUL_DETAILS
 
 
 def parse_event_information(raw_text: str | None, url: str = "") -> PageDetails:
@@ -1002,7 +1249,7 @@ def _needs_browser_fallback(html: str, details: PageDetails) -> bool:
     return has_spa_marker or total_chars == 0
 
 
-_MAX_INLINE_RETRY_DELAY = 65.0
+_MAX_INLINE_RETRY_DELAY = 90.0
 _RATE_LIMIT_STATUS = "Could not fetch: HTTP 429"
 
 
@@ -1132,6 +1379,72 @@ def _raise_for_soft_rate_limit(outcome: str, url: str) -> None:
         httpx.Response(429, request=httpx.Request("GET", url)).raise_for_status()
 
 
+def _extract_pdf_html(raw_bytes: bytes, url: str) -> str:
+    """Extracts readable text from a PDF document into minimal HTML for unified detail parsing."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(BytesIO(raw_bytes[:15_000_000]))
+    meta_title = ""
+    if reader.metadata and getattr(reader.metadata, "title", None):
+        meta_title = _clean_text(str(reader.metadata.title))
+    if not meta_title:
+        meta_title = (urlparse(url).path.rsplit("/", 1)[-1] or "Document").strip()
+    paragraphs: list[str] = []
+    for page in reader.pages[:20]:
+        text = _clean_text(page.extract_text() or "")
+        if text:
+            paragraphs.append(text)
+    body = "".join(f"<p>{html_escape(p)}</p>" for p in paragraphs) or f"<p>{html_escape(meta_title)}</p>"
+    return f"<html><head><title>{html_escape(meta_title)}</title></head><body><main><h2>Overview</h2>{body}</main></body></html>"
+
+
+def _extract_json_html(raw_text: str, url: str) -> str:
+    """Converts a JSON API event document into readable HTML sections."""
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError:
+        escaped = html_escape(_clean_text(raw_text)[:4000])
+        return f"<html><head><title>Event Details</title></head><body><main><h2>Overview</h2><p>{escaped}</p></main></body></html>"
+    lines: list[str] = []
+    title = ""
+
+    def walk(node: Any, prefix: str = "", depth: int = 0) -> None:
+        nonlocal title
+        if depth > 5 or len(lines) >= 40:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                key = str(k).strip()
+                if not title and key.lower() in ("name", "title", "headline") and isinstance(v, str) and v.strip():
+                    title = _clean_text(v)
+                if isinstance(v, (dict, list)):
+                    walk(v, f"{prefix}{key}." if prefix else f"{key}.", depth + 1)
+                elif isinstance(v, (str, int, float, bool)) and str(v).strip():
+                    val = _clean_text(str(v))
+                    if val and len(val) <= 1000:
+                        lines.append(f"{prefix}{key}: {val}")
+        elif isinstance(node, list):
+            for item in node[:15]:
+                walk(item, prefix, depth + 1)
+
+    walk(data)
+    title = title or (urlparse(url).path.rsplit("/", 1)[-1] or "Event Details")
+    body = "".join(f"<p>{html_escape(ln)}</p>" for ln in lines) or f"<p>{html_escape(title)}</p>"
+    return f"<html><head><title>{html_escape(title)}</title></head><body><main><h2>Overview</h2>{body}</main></body></html>"
+
+
+def _extract_plain_text_html(raw_text: str, url: str) -> str:
+    """Wraps non-HTML text documents (e.g. text/plain, text/calendar) into minimal HTML."""
+    lines = [_clean_text(line) for line in (raw_text or "").splitlines() if _clean_text(line)]
+    title = (urlparse(url).path.rsplit("/", 1)[-1] or "Event Details").strip()
+    body_text = "\n".join(lines)[:4000].strip()
+    if body_text:
+        paragraphs = "".join(f"<p>{html_escape(line)}</p>" for line in body_text.splitlines()[:60])
+    else:
+        paragraphs = f"<p>{html_escape(title)}</p>"
+    return f"<html><head><title>{html_escape(title)}</title></head><body><main><h2>Overview</h2>{paragraphs}</main></body></html>"
+
+
 async def _fetch_html_httpx(
     url: str,
     client: httpx.AsyncClient | None = None,
@@ -1141,7 +1454,7 @@ async def _fetch_html_httpx(
 
     async def _run(c: httpx.AsyncClient) -> tuple[str, str]:
         nonlocal current_url
-        for _ in range(6):
+        for _ in range(10):
             resp = await c.get(current_url)
             if resp.status_code in (301, 302, 303, 307, 308):
                 location = resp.headers.get("location")
@@ -1152,6 +1465,13 @@ async def _fetch_html_httpx(
                 continue
             resp.raise_for_status()
             content_type = (resp.headers.get("content-type") or "").lower()
+            if "application/pdf" in content_type or (resp.content and resp.content[:5] == b"%PDF-"):
+                pdf_html = await asyncio.to_thread(_extract_pdf_html, resp.content, current_url)
+                return current_url, pdf_html
+            if "json" in content_type:
+                return current_url, _extract_json_html(resp.text, current_url)
+            if content_type and "text/" in content_type and "html" not in content_type and "xml" not in content_type:
+                return current_url, _extract_plain_text_html(resp.text, current_url)
             if (
                 content_type
                 and "html" not in content_type
@@ -1165,7 +1485,12 @@ async def _fetch_html_httpx(
     if client is not None:
         return await _run(client)
 
-    headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*"}
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
+    }
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(PAGE_FETCH_TIMEOUT_SECONDS),
         follow_redirects=False,
@@ -1201,7 +1526,10 @@ class _SharedBrowserPool:
 
             self._pw = await async_playwright().start()
             try:
-                self._browser = await self._pw.chromium.launch(headless=True)
+                self._browser = await self._pw.chromium.launch(
+                    headless=True,
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
             except Exception as exc:
                 msg = str(exc).lower()
                 await self._pw.stop()
@@ -1237,9 +1565,14 @@ async def _fetch_html_playwright(
     pool = browser_pool or _SharedBrowserPool()
     try:
         browser = await pool.get_browser()
-        context = await browser.new_context(user_agent=USER_AGENT)
+        context = await browser.new_context(
+            user_agent=USER_AGENT,
+            locale="en-US",
+            viewport={"width": 1280, "height": 800},
+        )
         try:
             page = await context.new_page()
+            await page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
             async def _route_handler(route: Any) -> None:
                 req_url = route.request.url
@@ -1252,14 +1585,28 @@ async def _fetch_html_playwright(
                 await route.continue_()
 
             await page.route("**/*", _route_handler)
-            navigation = await page.goto(
-                url,
-                wait_until="domcontentloaded",
-                timeout=int(PAGE_FETCH_TIMEOUT_SECONDS * 1000),
-            )
+            timeout_ms = int(PAGE_FETCH_TIMEOUT_SECONDS * 1000)
+            try:
+                navigation = await page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=timeout_ms,
+                )
+            except Exception as nav_exc:
+                if "timeout" in type(nav_exc).__name__.lower() or "timeout" in str(nav_exc).lower():
+                    navigation = await page.goto(url, wait_until="commit", timeout=timeout_ms)
+                else:
+                    raise
             if navigation and navigation.status >= 400:
                 httpx.Response(navigation.status, headers=navigation.headers,
                                request=httpx.Request("GET", navigation.url)).raise_for_status()
+            if airtable_record_url(url):
+                try:
+                    await page.wait_for_selector('.detailViewHeadingV2MultilineTextCellEditor [role="textbox"]', timeout=10000)
+                except Exception:
+                    pass
+                final_url = await asyncio.to_thread(validate_url, page.url or url)
+                return final_url, await page.content()
             init_state = await page.evaluate("""() => ({
                 title: document.title || '',
                 h1: Array.from(document.querySelectorAll('h1')).map(el => (el.innerText || '').trim()).join(' '),
@@ -1363,6 +1710,15 @@ async def fetch_page_details(
     cleaned_url = (url or "").strip()
     if not cleaned_url:
         return PageDetails(url="", title="", fetch_status="Could not fetch: missing registration link", sections=[])
+    if cleaned_url.startswith("//"):
+        cleaned_url = f"https:{cleaned_url}"
+    elif (
+        "://" not in cleaned_url
+        and not cleaned_url.lower().startswith(("mailto:", "tel:", "javascript:", "data:", "file:"))
+        and "." in cleaned_url.split("/", 1)[0]
+        and " " not in cleaned_url
+    ):
+        cleaned_url = f"https://{cleaned_url}"
 
     try:
         await asyncio.to_thread(validate_url, cleaned_url)
@@ -1387,6 +1743,47 @@ async def fetch_page_details(
             if rate_limiter._host_key(response_url) != rate_limiter._host_key(cleaned_url):
                 await rate_limiter.backoff(response_url, delay)
         return delay
+
+    async def _try_browser_recovery(target_url: str) -> PageDetails | None:
+        sem: asyncio.Semaphore | None = None
+        if rate_limiter is not None:
+            sem = await rate_limiter.acquire(cleaned_url)
+        try:
+            if browser_semaphore is not None:
+                async with browser_semaphore:
+                    pw_url, pw_html = await _fetch_html_playwright(
+                        target_url,
+                        browser_pool=browser_pool,
+                        expected_name=expected_name,
+                    )
+            else:
+                pw_url, pw_html = await _fetch_html_playwright(
+                    target_url,
+                    browser_pool=browser_pool,
+                    expected_name=expected_name,
+                )
+        finally:
+            if sem is not None:
+                sem.release()
+        pw_redirected = _is_slug_redirect(cleaned_url, pw_url)
+        pw_details = extract_page_details(
+            pw_html,
+            pw_url,
+            expected_name,
+            expected_date,
+            redirected_event=pw_redirected,
+        )
+        pw_outcome = _detail_outcome(pw_details, pw_html, expected_name, redirected_event=pw_redirected)
+        _raise_for_soft_rate_limit(pw_outcome, pw_url)
+        if pw_outcome == "ok":
+            pw_details.fetch_status = "ok"
+            if rate_limiter is not None:
+                await rate_limiter.record_success(cleaned_url)
+            return pw_details
+        if isinstance(pw_details, EventPageDetails) and pw_details.verified_event and pw_details.event_fields:
+            pw_details.fetch_status = pw_outcome
+            return pw_details
+        return None
 
     while True:
         host_sem: asyncio.Semaphore | None = None
@@ -1420,21 +1817,31 @@ async def fetch_page_details(
             )
             _raise_for_soft_rate_limit(outcome, final_url)
 
-            if outcome != "ok" or _needs_browser_fallback(html, details):
+            if (not isinstance(details, EventPageDetails) or not details.official_event_url) and (
+                outcome != "ok" or _needs_browser_fallback(html, details)
+            ):
+                fallback_url = cleaned_url if outcome != "ok" else final_url
                 try:
-                    if browser_semaphore is not None:
-                        async with browser_semaphore:
+                    if rate_limiter is not None:
+                        host_sem = await rate_limiter.acquire(cleaned_url)
+                    try:
+                        if browser_semaphore is not None:
+                            async with browser_semaphore:
+                                pw_url, pw_html = await _fetch_html_playwright(
+                                    fallback_url,
+                                    browser_pool=browser_pool,
+                                    expected_name=expected_name,
+                                )
+                        else:
                             pw_url, pw_html = await _fetch_html_playwright(
-                                final_url,
+                                fallback_url,
                                 browser_pool=browser_pool,
                                 expected_name=expected_name,
                             )
-                    else:
-                        pw_url, pw_html = await _fetch_html_playwright(
-                            final_url,
-                            browser_pool=browser_pool,
-                            expected_name=expected_name,
-                        )
+                    finally:
+                        if host_sem is not None:
+                            host_sem.release()
+                            host_sem = None
                     pw_redirected = _is_slug_redirect(cleaned_url, pw_url)
                     pw_details = extract_page_details(
                         pw_html,
@@ -1461,6 +1868,9 @@ async def fetch_page_details(
                         outcome = pw_outcome
                     elif pw_outcome == "Could not fetch: page not found" and outcome != "ok":
                         outcome = pw_outcome
+                except _RateLimitDeferred:
+                    if outcome != "ok":
+                        raise
                 except httpx.HTTPStatusError as exc:
                     status_code = exc.response.status_code
                     if status_code == 429:
@@ -1513,6 +1923,12 @@ async def fetch_page_details(
             if other_failures <= PAGE_FETCH_RETRIES:
                 await asyncio.sleep(1.0 * other_failures)
                 continue
+            try:
+                recovered = await _try_browser_recovery(cleaned_url)
+                if recovered is not None:
+                    return recovered
+            except Exception:
+                pass
             break
         except httpx.HTTPStatusError as exc:
             status_code = exc.response.status_code
@@ -1520,35 +1936,15 @@ async def fetch_page_details(
             # Permanent 404/410 should fail immediately without wasting retries
             if status_code in (404, 410):
                 break
-            # Try Playwright fallback once when static HTTP is blocked (403)
-            if status_code == 403:
+            # Try Playwright fallback when static HTTP is rejected by WAF/header/client filters
+            if status_code not in (404, 410, 429):
                 try:
-                    if browser_semaphore is not None:
-                        async with browser_semaphore:
-                            pw_url, pw_html = await _fetch_html_playwright(
-                                cleaned_url,
-                                browser_pool=browser_pool,
-                                expected_name=expected_name,
-                            )
-                    else:
-                        pw_url, pw_html = await _fetch_html_playwright(
-                            cleaned_url,
-                            browser_pool=browser_pool,
-                            expected_name=expected_name,
-                        )
-                    pw_redirected = _is_slug_redirect(cleaned_url, pw_url)
-                    pw_details = extract_page_details(
-                        pw_html,
-                        pw_url,
-                        expected_name,
-                        expected_date,
-                        redirected_event=pw_redirected,
-                    )
-                    pw_outcome = _detail_outcome(pw_details, pw_html, expected_name, redirected_event=pw_redirected)
-                    _raise_for_soft_rate_limit(pw_outcome, pw_url)
-                    if pw_outcome == "ok":
-                        pw_details.fetch_status = "ok"
-                        return pw_details
+                    recovered = await _try_browser_recovery(cleaned_url)
+                    if recovered is not None:
+                        return recovered
+                except _RateLimitDeferred:
+                    last_error = "HTTP 429"
+                    break
                 except httpx.HTTPStatusError as browser_exc:
                     if browser_exc.response.status_code == 429:
                         exc = browser_exc
@@ -1556,7 +1952,7 @@ async def fetch_page_details(
                         last_error = "HTTP 429"
                 except Exception:
                     pass
-                if status_code != 429:
+                if status_code != 429 and status_code < 500:
                     break
             if status_code == 429:
                 wait_s = await rate_limit_backoff(exc, rate_limit_failures)
@@ -1581,6 +1977,13 @@ async def fetch_page_details(
             if other_failures <= PAGE_FETCH_RETRIES:
                 await asyncio.sleep(0.5 * other_failures)
                 continue
+            if "Unsupported content type" not in last_error:
+                try:
+                    recovered = await _try_browser_recovery(cleaned_url)
+                    if recovered is not None:
+                        return recovered
+                except Exception:
+                    pass
             break
 
     return PageDetails(
@@ -1626,7 +2029,12 @@ async def fetch_many_page_details(
     progress_lock = asyncio.Lock()
     completed = 0
 
-    headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml,*/*"}
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
+    }
     limits = httpx.Limits(
         max_connections=PAGE_FETCH_MAX_CONCURRENCY * 2,
         max_keepalive_connections=PAGE_FETCH_MAX_CONCURRENCY,

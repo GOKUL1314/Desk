@@ -10,12 +10,12 @@ import re
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from extractor_app.record_exporter.exporters.base import (
+from app.record_exporter.exporters.base import (
     BaseExporter,
     event_row_to_display_dict,
     sanitize_spreadsheet_value,
 )
-from extractor_app.schemas import PageDetails
+from app.schemas import PageDetails
 
 
 def _sanitize_sheet_name(name: str) -> str:

@@ -6,8 +6,8 @@ import json
 import re
 from typing import Dict, Optional, Tuple
 from bs4 import BeautifulSoup
-from extractor_app.data_extractor.schemas import SiteInfo
-from extractor_app.utils.logger import logger
+from app.data_extractor.schemas import SiteInfo
+from app.utils.logger import logger
 
 # URL indicator patterns
 URL_PATTERNS = {

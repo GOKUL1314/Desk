@@ -6,8 +6,8 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any, Dict, List, Tuple
 import pandas as pd
-from extractor_app.data_extractor.schemas import Row
-from extractor_app.utils.logger import logger
+from app.data_extractor.schemas import Row
+from app.utils.logger import logger
 
 
 def _parse_category_sort_key(category_name: str) -> Tuple[int, Any]:

@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent.parent
 APP_DIR = Path(__file__).resolve().parent
+BASE_DIR = APP_DIR.parent
 STATIC_DIR = BASE_DIR / "static"
 MIGRATIONS_DIR = BASE_DIR / "migrations"
 FONTS_DIR = APP_DIR / "assets" / "fonts"
@@ -40,7 +40,7 @@ MAX_SCROLLS = 100
 MAX_LISTING_PAGES = max(1, int(os.getenv("MAX_LISTING_PAGES", "10")))
 
 # Record-Exporter enrichment settings
-PAGE_FETCH_TIMEOUT_SECONDS = 20.0
+PAGE_FETCH_TIMEOUT_SECONDS = 30.0
 PAGE_FETCH_RETRIES = 3
 PAGE_FETCH_MAX_CONCURRENCY = 4
 BROWSER_FALLBACK_MAX_CONCURRENCY = 2

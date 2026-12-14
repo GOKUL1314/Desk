@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from extractor_app.schemas import PageDetails
+from app.schemas import PageDetails
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
 

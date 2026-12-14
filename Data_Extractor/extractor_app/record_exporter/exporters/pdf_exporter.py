@@ -13,10 +13,10 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from extractor_app.config import FONTS_DIR
-from extractor_app.record_exporter.exporters.base import BaseExporter, event_row_to_display_dict
-from extractor_app.record_exporter.page_scraper import parse_event_information
-from extractor_app.schemas import PageDetails
+from app.config import FONTS_DIR
+from app.record_exporter.exporters.base import BaseExporter, event_row_to_display_dict
+from app.record_exporter.page_scraper import parse_event_information
+from app.schemas import PageDetails
 
 _FONT_REGULAR = "DejaVuSans"
 _FONT_BOLD = "DejaVuSans-Bold"

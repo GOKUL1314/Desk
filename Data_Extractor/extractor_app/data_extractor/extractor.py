@@ -13,10 +13,10 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlunparse
 from bs4 import BeautifulSoup, Tag
-from extractor_app.data_extractor.date_utils import WEEKDAY_MAP, format_time_24h, parse_date_label
-from extractor_app.data_extractor.event_identity import event_name_key, event_url_key, is_event_name, resolve_event_detail_link, resolve_event_link
-from extractor_app.data_extractor.pagination import response_scope
-from extractor_app.data_extractor.field_detectors import (
+from app.data_extractor.date_utils import WEEKDAY_MAP, format_time_24h, parse_date_label
+from app.data_extractor.event_identity import airtable_record_url, event_name_key, event_url_key, is_event_name, resolve_event_detail_link, resolve_event_link
+from app.data_extractor.pagination import response_scope
+from app.data_extractor.field_detectors import (
     detect_comments,
     detect_date,
     detect_points,
@@ -25,10 +25,10 @@ from extractor_app.data_extractor.field_detectors import (
     extract_fields_from_dom_node,
     format_currency_amount,
 )
-from extractor_app.data_extractor.synonyms import ENTITY_SINGULAR_MAP, match_synonym
-from extractor_app.data_extractor.schemas import ColumnSpec, ExtractionPlan, Row
-from extractor_app.utils.html import make_soup
-from extractor_app.utils.logger import logger
+from app.data_extractor.synonyms import ENTITY_SINGULAR_MAP, match_synonym
+from app.data_extractor.schemas import ColumnSpec, ExtractionPlan, Row
+from app.utils.html import make_soup
+from app.utils.logger import logger
 
 
 def _clean_str(val: Any) -> str:
@@ -157,6 +157,13 @@ def _is_inside_calendar_section(tag: Tag) -> bool:
     return False
 
 
+def _is_unlocalized_utc_iso(iso_str: Any) -> bool:
+    return bool(
+        isinstance(iso_str, str)
+        and re.search(r"T\d{2}:\d{2}.*(?:Z|[+-]00:?00)\s*$", iso_str.strip(), re.IGNORECASE)
+    )
+
+
 def _format_iso_datetime(iso_str: str, tz_name: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
     """Converts an ISO 8601 datetime string to (DD-MM-YYYY, HH:MM)."""
     if not iso_str or not isinstance(iso_str, str):
@@ -165,11 +172,12 @@ def _format_iso_datetime(iso_str: str, tz_name: Optional[str] = None) -> Tuple[O
         from datetime import datetime
         import zoneinfo
 
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{8}", iso_str.strip()):
-            date = datetime.fromisoformat(iso_str.strip())
+        stripped = iso_str.strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{8}", stripped):
+            date = datetime.fromisoformat(stripped)
             return date.strftime("%d-%m-%Y"), None
-        # Normalize Zulu indicator
-        clean_iso = iso_str.replace("Z", "+00:00")
+        # Normalize Zulu indicator (case-insensitive)
+        clean_iso = re.sub(r"z$", "+00:00", stripped, flags=re.IGNORECASE)
         dt = datetime.fromisoformat(clean_iso)
         if tz_name and dt.tzinfo is not None:
             try:
@@ -226,9 +234,10 @@ def _extract_luma_event_lists(payload: Any) -> List[List[Dict[str, Any]]]:
         )
 
     # Direct API pagination payload: {"entries": [...]} or {"events": [...]}
-    for key in ("entries", "events", "upcoming_events", "featured_items", "items"):
+    collection_keys = ("entries", "events", "upcoming_events", "past_events", "pastEvents", "featured_items", "items")
+    for key in collection_keys:
         val = payload.get(key)
-        if key in ("entries", "events") and isinstance(val, list) and val:
+        if key in ("entries", "events", "past_events", "pastEvents") and isinstance(val, list) and val:
             lists.append(val)
         elif _looks_like_event_list(val):
             lists.append(val)
@@ -236,9 +245,9 @@ def _extract_luma_event_lists(payload: Any) -> List[List[Dict[str, Any]]]:
     # Nested under data: {"data": {"entries": [...]}} or {"data": {"events": [...]}}
     data_node = payload.get("data")
     if isinstance(data_node, dict):
-        for key in ("entries", "events", "upcoming_events", "featured_items", "items"):
+        for key in collection_keys:
             val = data_node.get(key)
-            if key in ("entries", "events") and isinstance(val, list) and val:
+            if key in ("entries", "events", "past_events", "pastEvents") and isinstance(val, list) and val:
                 lists.append(val)
             elif _looks_like_event_list(val):
                 lists.append(val)
@@ -249,9 +258,9 @@ def _extract_luma_event_lists(payload: Any) -> List[List[Dict[str, Any]]]:
         for container in (initial_data, initial_data.get("data")):
             if not isinstance(container, dict):
                 continue
-            for key in ("entries", "events", "upcoming_events", "featured_items"):
+            for key in ("entries", "events", "upcoming_events", "past_events", "pastEvents", "featured_items"):
                 val = container.get(key)
-                if key in ("entries", "events") and isinstance(val, list) and val:
+                if key in ("entries", "events", "past_events", "pastEvents") and isinstance(val, list) and val:
                     lists.append(val)
                 elif _looks_like_event_list(val):
                     lists.append(val)
@@ -266,7 +275,7 @@ def _parse_luma_event_entry(ev: Dict[str, Any], base_url: str) -> Optional[Dict[
     item = ev.get("event") if isinstance(ev.get("event"), dict) else ev
     cal = ev.get("calendar") if isinstance(ev.get("calendar"), dict) else {}
 
-    name = _clean_str(item.get("name"))
+    name = _clean_str(item.get("name") or item.get("title") or item.get("headline"))
     sources: Dict[str, str] = {"Name": "event.name"}
     rec: Dict[str, Any] = {"Name": name, "__raw_json__": ev, "__sources__": sources}
 
@@ -281,7 +290,7 @@ def _parse_luma_event_entry(ev: Dict[str, Any], base_url: str) -> Optional[Dict[
 
     # Date and Time with timezone support
     start_at = item.get("start_at") or ev.get("start_at")
-    tz = item.get("timezone")
+    tz = item.get("timezone") or ev.get("timezone")
     if start_at:
         d_str, t_str = _format_iso_datetime(start_at, tz_name=tz)
         if d_str:
@@ -290,6 +299,8 @@ def _parse_luma_event_entry(ev: Dict[str, Any], base_url: str) -> Optional[Dict[
         if t_str:
             rec["Time"] = t_str
             sources["Time"] = "event.start_at"
+        if not tz and _is_unlocalized_utc_iso(start_at):
+            rec["__utc_unlocalized__"] = True
 
     # Calendar Name & Calendar Link
     cal_name = _clean_str(cal.get("name"))
@@ -515,9 +526,10 @@ def _extract_generic_json_registration_status(item: Dict[str, Any]) -> Tuple[Opt
     return None, None
 
 
-def _find_luma_sublocalities(soup: BeautifulSoup) -> Dict[str, str]:
-    """Finds specific sublocalities (e.g. SoMa, South Beach) from __NEXT_DATA__ and captured API data."""
+def _find_luma_event_hints(soup: BeautifulSoup) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Finds sublocalities and timezone names keyed by event URL slug from __NEXT_DATA__ and API data."""
     sublocalities: Dict[str, str] = {}
+    timezones: Dict[str, str] = {}
     payloads: List[Any] = _iter_captured_api_payloads(soup)
     next_script = soup.find("script", id="__NEXT_DATA__")
     if next_script and next_script.string:
@@ -533,11 +545,17 @@ def _find_luma_sublocalities(soup: BeautifulSoup) -> Dict[str, str]:
                     continue
                 item = ev.get("event") if isinstance(ev.get("event"), dict) else ev
                 url_slug = item.get("url", "")
+                if not url_slug:
+                    continue
+                slug_key = str(url_slug).rstrip("/").split("/")[-1]
                 geo = item.get("geo_address_info") if isinstance(item.get("geo_address_info"), dict) else {}
                 sublocality = geo.get("sublocality") or geo.get("city")
-                if url_slug and sublocality:
-                    sublocalities[str(url_slug).rstrip("/").split("/")[-1]] = sublocality
-    return sublocalities
+                if sublocality:
+                    sublocalities[slug_key] = sublocality
+                tz = item.get("timezone") or ev.get("timezone")
+                if isinstance(tz, str) and tz.strip():
+                    timezones[slug_key] = tz.strip()
+    return sublocalities, timezones
 
 
 # ---------------------------------------------------------------------------
@@ -547,7 +565,7 @@ def _find_luma_sublocalities(soup: BeautifulSoup) -> Dict[str, str]:
 def _extract_json_ld(soup: BeautifulSoup, base_url: str, events_only: bool = False) -> List[Dict[str, Any]]:
     """Extracts records from application/ld+json scripts."""
     records: List[Dict[str, Any]] = []
-    sublocalities = _find_luma_sublocalities(soup)
+    sublocalities, timezones = _find_luma_event_hints(soup)
 
     for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
         content = (script.string or "").strip()
@@ -598,18 +616,22 @@ def _extract_json_ld(soup: BeautifulSoup, base_url: str, events_only: bool = Fal
                         sources["Link"] = f"JSON-LD {link_key}"
                     rec["__event_identifiers__"] = _event_identifiers(item)
 
-                    # Date and Time
+                    # Date and Time (with timezone hint if available from Luma payloads or item)
+                    url_slug = raw_link.rstrip("/").split("/")[-1] if raw_link else ""
+                    tz_hint = item.get("timezone") if isinstance(item.get("timezone"), str) else timezones.get(url_slug)
                     start_date = item.get("startDate")
                     if "Event" not in t_val:
                         start_date = start_date or item.get("datePublished") or item.get("datePosted")
                     if start_date:
-                        d_str, t_str = _format_iso_datetime(start_date)
+                        d_str, t_str = _format_iso_datetime(start_date, tz_name=tz_hint)
                         if d_str:
                             rec["Date"] = d_str
                             sources["Date"] = "JSON-LD startDate"
                         if t_str:
                             rec["Time"] = t_str
                             sources["Time"] = "JSON-LD startDate"
+                        if not tz_hint and _is_unlocalized_utc_iso(start_date):
+                            rec["__utc_unlocalized__"] = True
 
                     # Host / Organizer (handle both Organization/Calendar and Person/Host entries)
                     org_raw = item.get("organizer") or item.get("hiringOrganization") or item.get("author") or item.get("publisher")
@@ -726,7 +748,19 @@ def _merge_one_record(existing: Dict[str, Any], incoming: Dict[str, Any]) -> Non
         existing["Link"] = incoming["Link"]
         existing["__link_priority__"] = incoming["__link_priority__"]
         existing.setdefault("__sources__", {})["Link"] = incoming.get("__sources__", {}).get("Link", "Event link")
+    if existing.get("__utc_unlocalized__") and not incoming.get("__utc_unlocalized__"):
+        if incoming.get("Date"):
+            existing["Date"] = incoming["Date"]
+            if incoming.get("__sources__", {}).get("Date"):
+                existing.setdefault("__sources__", {})["Date"] = incoming["__sources__"]["Date"]
+        if incoming.get("Time"):
+            existing["Time"] = incoming["Time"]
+            if incoming.get("__sources__", {}).get("Time"):
+                existing.setdefault("__sources__", {})["Time"] = incoming["__sources__"]["Time"]
+        existing.pop("__utc_unlocalized__", None)
     for k, v in incoming.items():
+        if k == "__utc_unlocalized__":
+            continue
         if k == "__event_identifiers__":
             existing[k] = existing.get(k, set()) | v
         elif k == "__sources__" and isinstance(v, dict):
@@ -873,6 +907,58 @@ def _card_url(tag: Tag, base_url: str) -> Optional[str]:
     return None
 
 
+def _dev_events_listing_rows(soup: BeautifulSoup, base_url: str) -> Dict[str, Dict[str, Any]]:
+    """Read event cards with the year published separately from the month and day."""
+    if urlparse(base_url).hostname not in {"dev.events", "www.dev.events"}:
+        return {}
+    rows: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for time_tag in soup.select('time a[href^="/ical/"]'):
+        year_tag = time_tag.find("span")
+        year = year_tag.get_text(strip=True) if year_tag else ""
+        card = time_tag.find_parent("div", class_="row")
+        title = card.select_one('h2 a[href^="/conferences/"]') if card else None
+        name = title.get_text(" ", strip=True) if title else ""
+        if not is_event_name(name) or not re.fullmatch(r"[0-9]{2}", year):
+            continue
+        label = time_tag.get_text(" ", strip=True).rsplit(None, 1)[0]
+        date = parse_date_label(f"{label} 20{year}")
+        if re.fullmatch(r"[0-9]{2}-[0-9]{2}-20" + year, date):
+            link = urljoin(base_url, title["href"])
+            rows.setdefault(event_url_key(link), {}).setdefault(date, {
+                "Name": name, "Link": link, "Date": date, "__link_priority__": 2,
+                "__sources__": {"Name": "Dev.Events listing title", "Link": "Dev.Events listing link", "Date": "Dev.Events listing date"},
+            })
+    return {link: next(iter(records.values())) for link, records in rows.items() if len(records) == 1}
+
+
+def _extract_airtable_grid(soup: BeautifulSoup, base_url: str) -> List[Dict[str, Any]]:
+    if urlparse(base_url).hostname != "airtable.com":
+        return []
+    date_columns = {"date", "date time", "date and time", "event date", "event date time"}
+    date_index = None
+    for index, header in enumerate(soup.select(".gridView .nameAndDescription[aria-label]")):
+        label = header["aria-label"].partition(" column header")[0]
+        if event_name_key(label) in date_columns:
+            column = header.find_parent(attrs={"data-columnindex": True})
+            date_index = column["data-columnindex"] if column else str(index)
+            break
+    rows = {}
+    for row in soup.select('[data-testid="data-row"][data-rowid]'):
+        name_cell = row.select_one(".cell.primary")
+        name = name_cell.get_text(" ", strip=True) if name_cell else ""
+        link = airtable_record_url(base_url, row["data-rowid"])
+        if not link or link in rows or not is_event_name(name):
+            continue
+        date_cell = row.find(attrs={"data-columnindex": date_index}) if date_index is not None else None
+        date_cell = date_cell or row.select_one('.cell[data-columntype="date"], .cell[data-columntype="dateTime"]')
+        date_label = date_cell.get_text(" ", strip=True) if date_cell else ""
+        rows[link] = {
+            "Name": name, "Link": link, "Date": detect_date(date_label), "Time": detect_time(date_label),
+            "__link_priority__": 2, "__sources__": dict.fromkeys(("Name", "Link", "Date", "Time"), "Airtable event grid"),
+        }
+    return list(rows.values())
+
+
 def _observed_event_links(soup: BeautifulSoup, base_url: str) -> List[_ObservedEventLink]:
     """Read event links from headings and registration actions within the same card."""
     observations: set[_ObservedEventLink] = set()
@@ -1000,6 +1086,8 @@ def _read_structured_event(item: Dict[str, Any], base_url: str) -> Dict[str, Any
         address = location.get("address")
         locality = address.get("addressLocality") if isinstance(address, dict) else address
         location = location.get("name") or location.get("city") or locality
+    if item.get("isRemote") is True and not _clean_str(location):
+        location = "Online"
     values = {
         "Host": item.get("hostName") or item.get("host_name") or item.get("organizerName") or host.get("name"),
         "Host Link": resolve_event_link(item.get("hostUrl") or item.get("host_url") or host.get("url"), base_url),
@@ -1021,13 +1109,16 @@ def _read_structured_event(item: Dict[str, Any], base_url: str) -> Dict[str, Any
                      and (key not in ("startTime", "start_time") or re.match(r"\d{4}-\d{2}-\d{2}", item[key]))), None)
     if date_key:
         raw_date = item[date_key]
-        date, time = _format_iso_datetime(raw_date, tz_name=item.get("timezone"))
+        tz_hint = item.get("timezone") if isinstance(item.get("timezone"), str) else None
+        date, time = _format_iso_datetime(raw_date, tz_name=tz_hint)
         if date or date_key not in ("startTime", "start_time"):
             rec["Date"] = date or _clean_str(raw_date)
             sources["Date"] = f"JSON {date_key}"
         if time:
             rec["Time"] = time
             sources["Time"] = f"JSON {date_key}"
+        if not tz_hint and _is_unlocalized_utc_iso(raw_date):
+            rec["__utc_unlocalized__"] = True
     if "Time" not in rec:
         for key in ("time", "startTime", "start_time", "eventTime", "event_time"):
             if isinstance(item.get(key), str) and re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?", item[key].strip(), re.I):
@@ -1041,12 +1132,28 @@ def _read_structured_event(item: Dict[str, Any], base_url: str) -> Dict[str, Any
     return rec
 
 
+def _unwrap_event_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    if isinstance(item.get("node"), dict):
+        item = item["node"]
+    if isinstance(item.get("event"), dict):
+        inner = dict(item["event"])
+        for key in ("organizer", "host", "hosts", "hostName", "host_name", "location", "venue",
+                    "registration_status", "ticket_info", "registration_availability", "timezone"):
+            if key not in inner and key in item:
+                inner[key] = item[key]
+        if "hosts" in item and isinstance(item["hosts"], list) and item["hosts"] and "host" not in inner:
+            inner["host"] = item["hosts"][0]
+        return inner
+    return item
+
+
 def _generic_api_records(data: Any, base_url: str) -> List[Dict[str, Any]]:
     def scan(node: Any, depth: int = 0, event_collection: bool = False) -> List[Dict[str, Any]]:
         if depth > 7:
             return []
         if isinstance(node, list) and node and isinstance(node[0], dict):
-            items = [item.get("node", item) for item in node if isinstance(item, dict)]
+            raw_items = [item for item in node if isinstance(item, dict)]
+            items = [_unwrap_event_item(item) for item in raw_items]
             first = items[0] if items and isinstance(items[0], dict) else {}
             has_title = any(k in first for k in ("name", "title", "headline", "job_title"))
             has_fields = any(k in first for k in (*_REGISTRATION_URL_KEYS, *_DETAIL_URL_KEYS, *_EVENT_START_KEYS))
@@ -1055,7 +1162,7 @@ def _generic_api_records(data: Any, base_url: str) -> List[Dict[str, Any]]:
                 records = [record for record in records if record.get("Name") or record.get("Link")]
                 if records:
                     return records
-            for item in items:
+            for item in raw_items:
                 records = scan(item, depth + 1, event_collection)
                 if records:
                     return records
@@ -1110,10 +1217,13 @@ def _extract_embedded_json(
 
     collections: List[Tuple[str, str, List[Dict[str, Any]]]] = []
     for source, response_url, data in payloads:
-        # Only use the specialized parser on its recognized record shape.
-        arr_records = [rec for items in _extract_luma_event_lists(data) for item in items
-                       if isinstance(item, dict) and ("event" in item or "start_at" in item or "api_id" in item)
-                       and (rec := _parse_luma_event_entry(item, base_url))]
+        # Only use the specialized Luma parser when items match Luma's schema shape.
+        arr_records = [
+            rec for items in _extract_luma_event_lists(data) for item in items
+            if isinstance(item, dict)
+            and ("event" in item or "api_id" in item or "calendar" in item or "geo_address_info" in item or "ticket_info" in item)
+            and (rec := _parse_luma_event_entry(item, base_url))
+        ]
         if not arr_records:
             arr_records = _generic_api_records(data, base_url)
         if arr_records:
@@ -1370,16 +1480,29 @@ def _extract_repeated_cards(soup: BeautifulSoup, base_url: str) -> List[Dict[str
         return hn_records
 
     records: List[Dict[str, Any]] = []
-    for card in soup.select('[itemtype$="Event"], [class~="event-card"], [data-event-id]'):
+    seen_node_ids: set[int] = set()
+    seen_card_links: set[str] = set()
+
+    def _add_card_record(node: Tag, rec: Dict[str, Any]) -> None:
+        link_key = _record_link_key(rec.get("Link"))
+        if link_key and link_key in seen_card_links:
+            return
+        seen_node_ids.add(id(node))
+        if link_key:
+            seen_card_links.add(link_key)
+        records.append(rec)
+
+    preserved_generic = soup.find(id="preserved-generic-cards")
+    card_root = preserved_generic if preserved_generic is not None else soup
+
+    for card in card_root.select('[itemtype$="Event"], [class~="event-card"], [data-event-id]'):
         if _is_inside_calendar_section(card) or card.find_parent(["nav", "header", "footer"]):
             continue
         rec = extract_fields_from_dom_node(card, base_url)
         if rec.get("Name"):
             if card.get("data-event-id"):
                 rec["__event_identifiers__"] = {f"event:{card['data-event-id']}"}
-            records.append(rec)
-    if records:
-        return records
+            _add_card_record(card, rec)
 
     # Repeated card container detection by CSS class frequency
     class_groups: Dict[str, List[Tag]] = {}
@@ -1396,17 +1519,23 @@ def _extract_repeated_cards(soup: BeautifulSoup, base_url: str) -> List[Dict[str
         ) for a in anchors):
             class_groups.setdefault(cls_key, []).append(el)
 
-    # Try the largest repeated group first. A group of nested title columns can
-    # lack schedule fields even when the enclosing rows have valid event data.
+    def _overlaps_seen(node: Tag) -> bool:
+        if id(node) in seen_node_ids:
+            return True
+        if any(id(parent) in seen_node_ids for parent in node.parents):
+            return True
+        return any(id(desc) in seen_node_ids for desc in node.find_all(True))
+
+    # Try largest repeated groups first without stopping at just the first section when distinct sections exist.
     valid_groups = sorted((group for group in class_groups.values() if len(group) >= 2), key=len, reverse=True)
     for group in valid_groups:
-        # Determine if preceding heading exists
         for node in group:
-            # Look for heading before this card
+            if _overlaps_seen(node):
+                continue
             inherited_date = None
             prev = node.find_previous(["h1", "h2", "h3", "h4"])
             if prev:
-                prev_text = prev.get_text(strip=True)
+                prev_text = prev.get_text(" ", strip=True)
                 if detect_date(prev_text):
                     inherited_date = prev_text
 
@@ -1414,11 +1543,28 @@ def _extract_repeated_cards(soup: BeautifulSoup, base_url: str) -> List[Dict[str
             if rec.get("Link") and "k=c" in rec["Link"]:
                 continue
             if rec.get("Name") and (rec.get("Date") or rec.get("Time") or (
-                rec.get("Link") and re.search(r"/(?:events?|tickets?)/[^/]+", urlparse(rec["Link"]).path, re.I)
+                rec.get("Link") and re.search(r"/(?:events?|tickets?|e)/[^/]+", urlparse(rec["Link"]).path, re.I)
             )):
-                records.append(rec)
-        if records:
-            break
+                _add_card_record(node, rec)
+
+    # Single-card fallback for listings that currently have only 1 upcoming event card.
+    if not records:
+        main_scope = soup.find("main") or soup.find("article") or soup.body or soup
+        for group in class_groups.values():
+            if len(group) != 1:
+                continue
+            node = group[0]
+            if not (node is main_scope or main_scope in node.parents):
+                continue
+            if len(node.find_all(["h1", "h2", "h3", "h4"])) > 2:
+                continue
+            rec = extract_fields_from_dom_node(node, base_url)
+            if rec.get("Link") and "k=c" in rec["Link"]:
+                continue
+            if rec.get("Name") and rec.get("Date") and rec.get("Link") and re.search(
+                r"/(?:events?|tickets?|e)/[^/]+", urlparse(rec["Link"]).path, re.I
+            ):
+                _add_card_record(node, rec)
 
     return records
 
@@ -1761,12 +1907,18 @@ def extract_calendars_from_html(html_content: str, source_url: str) -> List[Dict
     )
     if heading_tag is not None and container is not None:
         heading_txt = _clean_str(heading_tag.get_text(" ", strip=True)).lower()
-        if len(heading_txt) <= 50 and re.search(r"\bcalendars\b", heading_txt):
+        is_calendar_dir_heading = bool(
+            len(heading_txt) <= 50
+            and re.search(r"\bcalendars\b", heading_txt)
+            and not re.search(r"\b(?:sync|add|export|connect|subscribe|import|download|google|apple|outlook)\b", heading_txt)
+        )
+        source_url_key = event_url_key(source_url) if source_url else ""
+        if is_calendar_dir_heading:
             for anchor in container.find_all("a", href=True):
                 href = (anchor.get("href") or "").strip()
-                if not href or href.startswith(("#", "javascript:")):
+                if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
                     continue
-                if anchor.find_parent(["nav", "footer"]):
+                if anchor.find_parent(["nav", "footer", "header"]):
                     continue
                 if any(
                     any(k in " ".join(p.get("class") or []).lower() for k in ("timeline-section", "event-card"))
@@ -1776,12 +1928,20 @@ def extract_calendars_from_html(html_content: str, source_url: str) -> List[Dict
                     continue
                 if re.search(r"/(?:e|event)/", href, re.IGNORECASE):
                     continue
-                name = _extract_anchor_calendar_name(anchor)
-                if not name or name.lower() in ("view all", "see all", "see more", "show more", "discover"):
-                    continue
                 abs_link = _clean_calendar_link(urljoin(source_url, href))
-                if abs_link:
-                    candidates.append({"calender_name": name, "calender_link": abs_link})
+                parsed_cal = urlparse(abs_link)
+                cal_host = (parsed_cal.hostname or "").lower()
+                cal_path = parsed_cal.path.lower()
+                if any(dom in cal_host for dom in ("twitter.com", "x.com", "instagram.com", "linkedin.com", "facebook.com", "youtube.com")):
+                    continue
+                if re.search(r"/(?:log-?in|sign-?in|sign-?up|privacy|terms|about|contact|help|faq|pricing)(?:/|$)", cal_path):
+                    continue
+                if source_url_key and event_url_key(abs_link) == source_url_key:
+                    continue
+                name = _extract_anchor_calendar_name(anchor)
+                if not name or name.lower() in ("view all", "see all", "see more", "show more", "discover", "sign in", "log in", "sign up"):
+                    continue
+                candidates.append({"calender_name": name, "calender_link": abs_link})
 
     # 4. Embedded JSON / captured XHR calendar lists
     candidates.extend(_extract_calendars_from_json_payloads(soup, source_url))
@@ -2082,6 +2242,11 @@ def extract_rows_from_text(
         )
         if raw_records:
             strategy_used = f"Section-Targeted Cards ({target_section})"
+    elif airtable_rows := _extract_airtable_grid(soup, source_url):
+        raw_records = airtable_rows
+        strategy_used = "Airtable event grid"
+        strategies_tried = [strategy_used]
+        strategy_counts[strategy_used] = len(raw_records)
     else:
         strategy_counts = dict.fromkeys((
             "JSON-LD", "Embedded JSON", "Captured API", "DOM cards", "Heading sections", "Label rules", "HTML tables",
@@ -2115,15 +2280,28 @@ def extract_rows_from_text(
 
     if target_section != "calendars":
         for record in raw_records:
-            if not is_event_name(record.get("Name")):
+            name = record.get("Name") or ""
+            if not is_event_name(name):
                 record.pop("Name", None)
             for field in ("Link", "__observed_event_link__", "__table_detail_link__"):
-                if record.get(field) and not resolve_event_detail_link(record[field], source_url):
+                if record.get(field) and not resolve_event_detail_link(record[field], source_url, name):
                     record.pop(field)
         raw_records = [record for record in raw_records if record.get("Name") or record.get("Link")]
         _attach_observed_event_links([
             record for record in raw_records if not record.get("__rendered_link_matched__")
         ], observed_links)
+        listing_rows = _dev_events_listing_rows(soup, source_url)
+        matched_listing_links = set()
+        for record in raw_records:
+            key = event_url_key(record.get("Link") or "")
+            if key in listing_rows:
+                matched_listing_links.add(key)
+                record["Date"] = listing_rows[key]["Date"]
+                record.setdefault("__sources__", {})["Date"] = "Dev.Events listing date"
+        raw_records.extend(record for key, record in listing_rows.items() if key not in matched_listing_links)
+        if listing_rows:
+            strategy_counts["Dev.Events listing"] = len(listing_rows)
+            strategy_used = "Dev.Events listing" if strategy_used == "None" else f"{strategy_used} + Dev.Events listing"
         candidate_count = len(raw_records)
         raw_records = _merge_record_lists(raw_records, [])
         merged_duplicates = candidate_count - len(raw_records)
@@ -2165,7 +2343,7 @@ def extract_rows_from_text(
 
     # Normalize extracted records against planned columns and track per-column sources
     final_rows: List[Row] = []
-    seen_links: Set[str] = set()
+    seen_links: Dict[str, Row] = {}
     duplicate_count = merged_duplicates
     column_sources: Dict[str, str] = {}
 
@@ -2252,14 +2430,19 @@ def extract_rows_from_text(
             link_val = _strip_tracking_params(link_val)
             normalized_data[dedup_link_col] = link_val
             dedup_key = re.sub(r"^https?://(?:www\.)?lu\.ma/", "https://luma.com/", event_url_key(link_val))
-            if dedup_key in seen_links:
+            existing_row = seen_links.get(dedup_key)
+            if existing_row is not None:
+                for col_key, col_val in normalized_data.items():
+                    if not col_key.startswith("__") and existing_row.data.get(col_key) in (None, "", "Not found") and col_val not in (None, "", "Not found"):
+                        existing_row.data[col_key] = col_val
                 duplicate_count += 1
                 continue
-            seen_links.add(dedup_key)
+            row_obj = Row(data=normalized_data, source_url=listing_url)
+            seen_links[dedup_key] = row_obj
+            final_rows.append(row_obj)
         else:
             normalized_data[dedup_link_col] = "Not found"
-
-        final_rows.append(Row(data=normalized_data, source_url=listing_url))
+            final_rows.append(Row(data=normalized_data, source_url=listing_url))
 
     # Finalize column_sources for any column that stayed "Not found" across all rows
     for col_spec in plan.columns:

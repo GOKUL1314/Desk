@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
-from extractor_app.db.connection import check_connection
-from extractor_app.db.repository import count_events, list_calenders, list_events
-from extractor_app.schemas import CalenderRecord, CalendersListResponse, EventRecord, EventsListResponse
+from app.db.connection import check_connection
+from app.db.migrations import apply_migrations
+from app.db.repository import count_events, list_calenders, list_events
+from app.schemas import CalenderRecord, CalendersListResponse, EventRecord, EventsListResponse
 
 router = APIRouter()
 
 
 @router.get("/health")
-async def health_check() -> dict:
+async def health_check(request: Request) -> dict:
     try:
+        if getattr(request.app.state, "migration_error", None):
+            await asyncio.to_thread(apply_migrations)
+            request.app.state.migration_error = None
         db_info = await asyncio.to_thread(check_connection)
         total = await asyncio.to_thread(count_events)
         return {
@@ -29,9 +33,13 @@ async def health_check() -> dict:
 
 @router.get("/events", response_model=EventsListResponse)
 async def get_stored_events(
+    request: Request,
     limit: int = Query(default=500, ge=1, le=2000),
     source_website: str | None = Query(default=None),
 ) -> EventsListResponse:
+    if getattr(request.app.state, "migration_error", None):
+        await asyncio.to_thread(apply_migrations)
+        request.app.state.migration_error = None
     rows = await asyncio.to_thread(list_events, limit, source_website)
     total = await asyncio.to_thread(count_events)
     return EventsListResponse(
@@ -42,8 +50,12 @@ async def get_stored_events(
 
 @router.get("/calenders", response_model=CalendersListResponse)
 async def get_stored_calenders(
+    request: Request,
     limit: int = Query(default=500, ge=1, le=2000),
 ) -> CalendersListResponse:
+    if getattr(request.app.state, "migration_error", None):
+        await asyncio.to_thread(apply_migrations)
+        request.app.state.migration_error = None
     rows = await asyncio.to_thread(list_calenders, limit)
     return CalendersListResponse(
         total=len(rows),

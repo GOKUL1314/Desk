@@ -5,12 +5,12 @@ from __future__ import annotations
 import csv
 from io import StringIO
 
-from extractor_app.record_exporter.exporters.base import (
+from app.record_exporter.exporters.base import (
     BaseExporter,
     event_row_to_display_dict,
     sanitize_spreadsheet_value,
 )
-from extractor_app.schemas import PageDetails
+from app.schemas import PageDetails
 
 
 class CsvExporter(BaseExporter):

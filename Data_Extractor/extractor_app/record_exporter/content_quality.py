@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-from extractor_app.data_extractor.event_identity import event_name_key
+from app.data_extractor.event_identity import event_name_key
 
 
 # Uses whitespace expressions supported by both Python and PostgreSQL.
@@ -21,8 +21,12 @@ SOFT_ERROR_PATTERN = (
     r"enable\s+javascript\s+(?:and\s+cookies\s+)?to\s+(?:continue|run\s+this\s+app)|"
     r"verify\s+(?:that\s+)?you\s+are\s+(?:a\s+)?human"
 )
-_SOFT_ERROR = re.compile(SOFT_ERROR_PATTERN, re.I)
-_SOFT_RATE_LIMIT = re.compile(_SOFT_RATE_LIMIT_PATTERN, re.I)
+_SOFT_ERROR_BOUNDARY_PREFIX = (
+    r"(?:^|[\r\n]|[.!?]\s+)"
+    r"(?:(?:we(?:'|\u2019)re\s+)?sorry[,!:\s]+|oops[,!:\s]+|error[,!:\s]+|warning[,!:\s]+|please\s+|http\s+\d{3}[,!:\-\s]+)?"
+)
+_SOFT_ERROR = re.compile(rf"{_SOFT_ERROR_BOUNDARY_PREFIX}(?:{SOFT_ERROR_PATTERN})", re.I)
+_SOFT_RATE_LIMIT = re.compile(rf"{_SOFT_ERROR_BOUNDARY_PREFIX}(?:{_SOFT_RATE_LIMIT_PATTERN})", re.I)
 _ERROR_SUMMARY = re.compile(r"^(?:something went wrong|please try again later|an error occurred|service unavailable|"
                             r"(?:internal )?server error|bad gateway|gateway timeout|preview unavailable|too many requests|"
                             r"page not found|event not found|access denied|forbidden)[.!]?$", re.I)
@@ -41,9 +45,10 @@ _ERROR_CODE = re.compile(r"^(?:http\s+|error\s+)?(403|404|410|429|5\d\d)(?:\s*$|
 def detail_error(text: str) -> str | None:
     summary = " ".join(text.split())
     code = _ERROR_CODE.match(text.strip())
-    if _SOFT_RATE_LIMIT.search(text) or (code and code[1] == "429"):
+    short_block = len(summary) <= 400
+    if (short_block and _SOFT_RATE_LIMIT.search(text)) or (code and code[1] == "429"):
         return "Could not fetch: HTTP 429"
-    if code or _SOFT_ERROR.search(text) or _ERROR_SUMMARY.fullmatch(summary):
+    if code or (short_block and _SOFT_ERROR.search(text)) or _ERROR_SUMMARY.fullmatch(summary):
         if (code and code[1] in ("404", "410")) or summary.lower().rstrip(".!") in ("page not found", "event not found"):
             return "Could not fetch: page not found"
         return "Could not fetch: error page"

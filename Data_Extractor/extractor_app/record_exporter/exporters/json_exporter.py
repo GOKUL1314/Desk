@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 
-from extractor_app.record_exporter.exporters.base import BaseExporter
-from extractor_app.schemas import PageDetails
+from app.record_exporter.exporters.base import BaseExporter
+from app.schemas import PageDetails
 
 
 class JsonExporter(BaseExporter):

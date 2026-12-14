@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from extractor_app.record_exporter.exporters.base import BaseExporter
-from extractor_app.record_exporter.exporters.csv_exporter import CsvExporter
-from extractor_app.record_exporter.exporters.excel_exporter import ExcelExporter
-from extractor_app.record_exporter.exporters.json_exporter import JsonExporter
-from extractor_app.record_exporter.exporters.pdf_exporter import PdfExporter
-from extractor_app.schemas import ExportFormat
+from app.record_exporter.exporters.base import BaseExporter
+from app.record_exporter.exporters.csv_exporter import CsvExporter
+from app.record_exporter.exporters.excel_exporter import ExcelExporter
+from app.record_exporter.exporters.json_exporter import JsonExporter
+from app.record_exporter.exporters.pdf_exporter import PdfExporter
+from app.schemas import ExportFormat
 
 EXPORTERS: dict[ExportFormat, BaseExporter] = {
     "xlsx": ExcelExporter(),

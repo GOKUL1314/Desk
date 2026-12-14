@@ -2,7 +2,7 @@
 
 import uvicorn
 
-from extractor_app.config import HOST, PORT
+from app.config import HOST, PORT
 
 if __name__ == "__main__":
-    uvicorn.run("extractor_app.main:app", host=HOST, port=PORT, reload=False)
+    uvicorn.run("app.main:app", host=HOST, port=PORT, reload=False)
