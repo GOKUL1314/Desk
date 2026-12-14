@@ -34,6 +34,7 @@ from app.db.repository import _to_db_date
 from app.record_exporter.content_quality import detail_error, has_meaningful_details
 from app.schemas import PageDetails, PageSection
 from app.utils.url_safety import UnsafeURLError, validate_url
+from app.utils.waf_detection import detect_waf_block
 
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
 _WHITESPACE_RE = re.compile(r"[ \t\r\f\v]+")
@@ -1463,6 +1464,13 @@ async def _fetch_html_httpx(
                 next_url = urljoin(current_url, location)
                 current_url = await asyncio.to_thread(validate_url, next_url)
                 continue
+            if resp.status_code == 202 and detect_waf_block(202, resp.headers, resp.text):
+                httpx.Response(
+                    405,
+                    headers=resp.headers,
+                    text=resp.text,
+                    request=resp.request,
+                ).raise_for_status()
             resp.raise_for_status()
             content_type = (resp.headers.get("content-type") or "").lower()
             if "application/pdf" in content_type or (resp.content and resp.content[:5] == b"%PDF-"):
@@ -1932,7 +1940,12 @@ async def fetch_page_details(
             break
         except httpx.HTTPStatusError as exc:
             status_code = exc.response.status_code
-            last_error = f"HTTP {status_code}"
+            try:
+                resp_body = exc.response.text
+            except Exception:
+                resp_body = ""
+            waf_msg = detect_waf_block(status_code, exc.response.headers, resp_body)
+            last_error = waf_msg or f"HTTP {status_code}"
             # Permanent 404/410 should fail immediately without wasting retries
             if status_code in (404, 410):
                 break
@@ -1946,10 +1959,15 @@ async def fetch_page_details(
                     last_error = "HTTP 429"
                     break
                 except httpx.HTTPStatusError as browser_exc:
-                    if browser_exc.response.status_code == 429:
+                    b_status = browser_exc.response.status_code
+                    if b_status == 429:
                         exc = browser_exc
                         status_code = 429
                         last_error = "HTTP 429"
+                    else:
+                        b_waf = detect_waf_block(b_status, browser_exc.response.headers, "")
+                        if b_waf:
+                            last_error = b_waf
                 except Exception:
                     pass
                 if status_code != 429 and status_code < 500:

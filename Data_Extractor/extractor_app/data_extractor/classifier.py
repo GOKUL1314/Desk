@@ -121,6 +121,23 @@ def classify_site(
     Returns:
         SiteInfo: Classified site information including the rule that matched.
     """
+    stripped = (raw_text_or_html or "").lstrip("\ufeff \t\r\n")
+    if stripped[:32].upper().startswith("BEGIN:VCALENDAR"):
+        reason = "Rule: iCalendar (.ics) event feed"
+        logger.info(f"Classified '{url}' as 'events'. {reason}")
+        return SiteInfo(url=url, site_type="events", reason=reason)
+    if stripped and stripped[0] in ("{", "["):
+        reason = "Rule: JSON API event feed"
+        logger.info(f"Classified '{url}' as 'events'. {reason}")
+        return SiteInfo(url=url, site_type="events", reason=reason)
+    lower_head = stripped[:512].lower()
+    if (lower_head.startswith("<?xml") and any(t in lower_head for t in ("<rss", "<feed", "<rdf:rdf"))) or any(
+        lower_head.startswith(t) for t in ("<rss", "<feed", "<rdf:rdf")
+    ):
+        reason = "Rule: RSS/Atom XML feed"
+        logger.info(f"Classified '{url}' as 'events'. {reason}")
+        return SiteInfo(url=url, site_type="events", reason=reason)
+
     try:
         soup = BeautifulSoup(raw_text_or_html or "", "lxml")
     except Exception:

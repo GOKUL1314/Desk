@@ -20,6 +20,7 @@ from app.data_extractor.event_identity import event_name_key, event_url_key
 from app.data_extractor.fetcher import (
     fetch_http_pages,
     fetch_pages_batch,
+    is_structured_feed,
     listing_needs_rendering,
     next_listing_page,
     render_pages,
@@ -44,6 +45,7 @@ from app.db.repository import (
     list_calenders,
     same_event_occurrence,
 )
+from app.record_exporter.content_quality import detail_error
 from app.utils.logger import logger
 
 
@@ -240,10 +242,18 @@ def map_row_to_db_record(
         or normalize_region_name(default_region)
     )
 
+    event_name = by_role.get("Name") or by_lower.get("event name") or by_lower.get("event_name") or by_lower.get("name")
+    event_info: Optional[str] = None
+    if row.data.get("__feed_event__"):
+        feed_desc = _clean_nullable(row.data.get("__event_description__"))
+        if feed_desc and not detail_error(feed_desc):
+            title_prefix = f"Page Title: {event_name}\n\n" if event_name else ""
+            event_info = f"{title_prefix}## Overview\n{feed_desc}"
+
     return {
         "event_date": by_role.get("Date") or by_lower.get("date") or by_lower.get("event_date"),
         "event_time": by_role.get("Time") or by_lower.get("time") or by_lower.get("event_time"),
-        "event_name": by_role.get("Name") or by_lower.get("event name") or by_lower.get("event_name") or by_lower.get("name"),
+        "event_name": event_name,
         "host_name": by_role.get("Host") or by_role.get("Host Name") or by_lower.get("host_name") or by_lower.get("host"),
         "host_link": by_role.get("Host Link") or by_lower.get("host link") or by_lower.get("host_link"),
         "registration_status": (
@@ -255,7 +265,7 @@ def map_row_to_db_record(
         "region": region_val,
         "registration_link": reg_link,
         "source_website": source_website,
-        "event_information": None,
+        "event_information": event_info,
     }
 
 
@@ -322,6 +332,8 @@ def _extract_listing_pages(
         weak = parse(url, response)
         ok, content = response
         if not ok and content.startswith("Blocked URL:"):
+            continue
+        if ok and is_structured_feed(content):
             continue
         if force_render or weak or listing_needs_rendering(url, content):
             retry_urls.append(url)

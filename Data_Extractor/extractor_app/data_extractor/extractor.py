@@ -7,11 +7,13 @@
 #   e) Label Rules ("Label: Value" lines and list sections)
 #   f) HTML Tables (table rows and columns)
 
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 import json
 import re
-from datetime import datetime
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlunparse
+import xml.etree.ElementTree as ET
 from bs4 import BeautifulSoup, Tag
 from app.data_extractor.date_utils import WEEKDAY_MAP, format_time_24h, parse_date_label
 from app.data_extractor.event_identity import airtable_record_url, event_name_key, event_url_key, is_event_name, resolve_event_detail_link, resolve_event_link
@@ -1075,30 +1077,45 @@ def _attach_observed_event_links(records: List[Dict[str, Any]], observations: Li
 def _read_structured_event(item: Dict[str, Any], base_url: str) -> Dict[str, Any]:
     sources: Dict[str, str] = {}
     rec: Dict[str, Any] = {"__raw_json__": item, "__sources__": sources}
-    name = item.get("title") or item.get("name") or item.get("headline")
+    name = item.get("title") or item.get("name") or item.get("headline") or item.get("summary")
+    if isinstance(name, dict):
+        name = name.get("text") or name.get("html")
     if isinstance(name, str) and name.strip():
         rec["Name"] = _clean_str(name)
         sources["Name"] = "JSON title/name"
-    host = item.get("organizer") or item.get("host")
+    host = item.get("organizer") or item.get("host") or item.get("creator")
     host = host if isinstance(host, dict) else {}
     location = item.get("location") or item.get("venue")
+    if not location and isinstance(item.get("_embedded"), dict):
+        venues = item["_embedded"].get("venues")
+        if isinstance(venues, list) and venues and isinstance(venues[0], dict):
+            location = venues[0]
     if isinstance(location, dict):
         address = location.get("address")
         locality = address.get("addressLocality") if isinstance(address, dict) else address
-        location = location.get("name") or location.get("city") or locality
+        city = location.get("city")
+        city_name = city.get("name") if isinstance(city, dict) else city
+        location = location.get("name") or city_name or locality
     if item.get("isRemote") is True and not _clean_str(location):
         location = "Online"
+    raw_desc = item.get("description") or item.get("info") or item.get("pleaseNote")
+    if isinstance(raw_desc, dict):
+        raw_desc = raw_desc.get("text") or raw_desc.get("html")
     values = {
-        "Host": item.get("hostName") or item.get("host_name") or item.get("organizerName") or host.get("name"),
+        "Host": item.get("hostName") or item.get("host_name") or item.get("organizerName") or host.get("name") or host.get("displayName"),
         "Host Link": resolve_event_link(item.get("hostUrl") or item.get("host_url") or host.get("url"), base_url),
         "Location": location,
-        "Description": item.get("description"),
+        "Description": raw_desc,
     }
     for field, value in values.items():
         if isinstance(value, str) and value.strip():
             rec[field] = _clean_str(value)
             sources[field] = "JSON event field"
     link, link_key, priority = _structured_event_link(item, base_url)
+    if not link and isinstance(item.get("htmlLink"), str):
+        html_link = resolve_event_detail_link(item["htmlLink"], base_url)
+        if html_link:
+            link, link_key, priority = html_link, "htmlLink", 2
     if link:
         rec["Link"] = link
         rec["__link_priority__"] = priority
@@ -1119,6 +1136,34 @@ def _read_structured_event(item: Dict[str, Any], base_url: str) -> Dict[str, Any
             sources["Time"] = f"JSON {date_key}"
         if not tz_hint and _is_unlocalized_utc_iso(raw_date):
             rec["__utc_unlocalized__"] = True
+    elif isinstance(item.get("start"), dict):
+        start_obj = item["start"]
+        raw_start = start_obj.get("local") or start_obj.get("dateTime") or start_obj.get("utc") or start_obj.get("date")
+        if isinstance(raw_start, str) and raw_start.strip():
+            tz_hint = start_obj.get("timezone") or start_obj.get("timeZone")
+            date, time = _format_iso_datetime(raw_start, tz_name=tz_hint if isinstance(tz_hint, str) else None)
+            if date:
+                rec["Date"] = date
+                sources["Date"] = "JSON start"
+            if time:
+                rec["Time"] = time
+                sources["Time"] = "JSON start"
+    elif isinstance(item.get("dates"), dict) and isinstance(item["dates"].get("start"), dict):
+        start_obj = item["dates"]["start"]
+        tz_hint = item["dates"].get("timezone") if isinstance(item["dates"].get("timezone"), str) else None
+        raw_dt = start_obj.get("dateTime") or start_obj.get("localDate")
+        if isinstance(raw_dt, str) and raw_dt.strip():
+            date, time = _format_iso_datetime(raw_dt, tz_name=tz_hint)
+            if date:
+                rec["Date"] = date
+                sources["Date"] = "JSON dates.start"
+            if time:
+                rec["Time"] = time
+                sources["Time"] = "JSON dates.start"
+        local_time = start_obj.get("localTime")
+        if "Time" not in rec and isinstance(local_time, str) and re.match(r"^\d{1,2}:\d{2}", local_time.strip()):
+            rec["Time"] = local_time.strip()[:5]
+            sources["Time"] = "JSON dates.start.localTime"
     if "Time" not in rec:
         for key in ("time", "startTime", "start_time", "eventTime", "event_time"):
             if isinstance(item.get(key), str) and re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?", item[key].strip(), re.I):
@@ -1155,8 +1200,8 @@ def _generic_api_records(data: Any, base_url: str) -> List[Dict[str, Any]]:
             raw_items = [item for item in node if isinstance(item, dict)]
             items = [_unwrap_event_item(item) for item in raw_items]
             first = items[0] if items and isinstance(items[0], dict) else {}
-            has_title = any(k in first for k in ("name", "title", "headline", "job_title"))
-            has_fields = any(k in first for k in (*_REGISTRATION_URL_KEYS, *_DETAIL_URL_KEYS, *_EVENT_START_KEYS))
+            has_title = any(k in first for k in ("name", "title", "headline", "job_title", "summary"))
+            has_fields = any(k in first for k in (*_REGISTRATION_URL_KEYS, *_DETAIL_URL_KEYS, *_EVENT_START_KEYS, "start", "dates", "htmlLink"))
             if event_collection or (has_title and has_fields):
                 records = [_read_structured_event(item, base_url) for item in items if isinstance(item, dict)]
                 records = [record for record in records if record.get("Name") or record.get("Link")]
@@ -2177,6 +2222,264 @@ def _extract_tables(soup: BeautifulSoup, base_url: str) -> List[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# Strategy 0: Direct Structured Feeds (iCalendar .ics, RSS/Atom XML, JSON API)
+# ---------------------------------------------------------------------------
+
+def _unescape_ical_text(value: str) -> str:
+    text = (value or "").replace("\\n", "\n").replace("\\N", "\n")
+    text = text.replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
+    return text.strip()
+
+
+def _parse_ical_datetime(raw_value: str, params: str = "") -> Tuple[Optional[str], Optional[str]]:
+    val = (raw_value or "").strip()
+    tz_match = re.search(r"TZID=([^;:]+)", params, re.IGNORECASE)
+    tz_name = tz_match.group(1).strip().strip('"') if tz_match else None
+    dt_match = re.fullmatch(r"(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)", val, re.IGNORECASE)
+    if dt_match:
+        y, mo, d, hh, mm, ss, z = dt_match.groups()
+        iso = f"{y}-{mo}-{d}T{hh}:{mm}:{ss}{'Z' if z else ''}"
+        return _format_iso_datetime(iso, tz_name=tz_name)
+    d_match = re.fullmatch(r"(\d{4})(\d{2})(\d{2})", val)
+    if d_match:
+        y, mo, d = d_match.groups()
+        return f"{d}-{mo}-{y}", None
+    return _format_iso_datetime(val, tz_name=tz_name)
+
+
+def _extract_ical_events(raw_text: str, base_url: str) -> List[Dict[str, Any]]:
+    """Extracts event records from an RFC 5545 iCalendar (.ics) feed."""
+    stripped = (raw_text or "").lstrip("\ufeff \t\r\n")
+    if not stripped[:32].upper().startswith("BEGIN:VCALENDAR"):
+        return []
+    unfolded = re.sub(r"\r?\n[ \t]", "", stripped)
+    records: List[Dict[str, Any]] = []
+    in_event = False
+    props: Dict[str, Tuple[str, str]] = {}
+
+    def _flush() -> None:
+        if not props:
+            return
+        sources: Dict[str, str] = {}
+        rec: Dict[str, Any] = {"__sources__": sources, "__feed_event__": True}
+        if "SUMMARY" in props:
+            name = _clean_str(_unescape_ical_text(props["SUMMARY"][1]))
+            if name:
+                rec["Name"] = name
+                sources["Name"] = "iCal SUMMARY"
+        if "DTSTART" in props:
+            params, val = props["DTSTART"]
+            d_str, t_str = _parse_ical_datetime(val, params)
+            if d_str:
+                rec["Date"] = d_str
+                sources["Date"] = "iCal DTSTART"
+            if t_str:
+                rec["Time"] = t_str
+                sources["Time"] = "iCal DTSTART"
+        if "LOCATION" in props:
+            loc = _clean_str(_unescape_ical_text(props["LOCATION"][1]))
+            if loc:
+                rec["Location"] = loc
+                sources["Location"] = "iCal LOCATION"
+        if "ORGANIZER" in props:
+            params, val = props["ORGANIZER"]
+            cn_match = re.search(r'CN=(?:"([^"]+)"|([^;:]+))', params, re.IGNORECASE)
+            host_name = _clean_str(cn_match.group(1) or cn_match.group(2)) if cn_match else ""
+            if not host_name:
+                cleaned_org = re.sub(r"^mailto:", "", val.strip(), flags=re.IGNORECASE)
+                host_name = _clean_str(cleaned_org)
+            if host_name:
+                rec["Host"] = host_name
+                sources["Host"] = "iCal ORGANIZER"
+        desc_text = ""
+        if "DESCRIPTION" in props:
+            desc_text = _unescape_ical_text(props["DESCRIPTION"][1])
+            if "<" in desc_text and ">" in desc_text:
+                desc_text = BeautifulSoup(desc_text, "html.parser").get_text(" ", strip=True)
+            desc_text = _clean_str(desc_text)
+            if desc_text:
+                rec["Description"] = desc_text
+                sources["Description"] = "iCal DESCRIPTION"
+        raw_url = props["URL"][1].strip() if "URL" in props else ""
+        if not raw_url and desc_text:
+            url_match = re.search(r"https?://[^\s<>\"')]+", desc_text)
+            if url_match:
+                raw_url = url_match.group(0).rstrip(".,;:")
+        if raw_url:
+            resolved = resolve_event_detail_link(raw_url, base_url) or resolve_event_link(raw_url, base_url)
+            if resolved:
+                rec["Link"] = resolved
+                rec["__link_priority__"] = 3
+                sources["Link"] = "iCal URL"
+        if "UID" in props and props["UID"][1].strip():
+            rec["__event_identifiers__"] = {f"uid:{props['UID'][1].strip()}"}
+        if rec.get("Name") or rec.get("Link"):
+            records.append(rec)
+
+    for line in unfolded.splitlines():
+        raw_line = line.strip()
+        upper = raw_line.upper()
+        if upper == "BEGIN:VEVENT":
+            in_event = True
+            props = {}
+            continue
+        if upper == "END:VEVENT":
+            if in_event:
+                _flush()
+            in_event = False
+            props = {}
+            continue
+        if not in_event or ":" not in raw_line:
+            continue
+        left, val = raw_line.split(":", 1)
+        prop_name, _, params = left.partition(";")
+        key = prop_name.strip().upper()
+        if key and key not in props:
+            props[key] = (params, val)
+    return records
+
+
+def _xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower() if isinstance(tag, str) else ""
+
+
+def _parse_feed_datetime(raw_value: str) -> Tuple[Optional[str], Optional[str]]:
+    val = (raw_value or "").strip()
+    if not val:
+        return None, None
+    d_str, t_str = _format_iso_datetime(val)
+    if d_str:
+        return d_str, t_str
+    try:
+        dt = parsedate_to_datetime(val)
+        return dt.strftime("%d-%m-%Y"), dt.strftime("%H:%M")
+    except (TypeError, ValueError, OverflowError):
+        return None, None
+
+
+def _extract_rss_atom_events(raw_text: str, base_url: str) -> List[Dict[str, Any]]:
+    """Extracts event records from RSS 2.0, Atom, or RDF XML feeds."""
+    stripped = (raw_text or "").lstrip("\ufeff \t\r\n")
+    lower_head = stripped[:512].lower()
+    if not (
+        (lower_head.startswith("<?xml") and any(t in lower_head for t in ("<rss", "<feed", "<rdf:rdf")))
+        or any(lower_head.startswith(t) for t in ("<rss", "<feed", "<rdf:rdf"))
+    ):
+        return []
+    try:
+        root = ET.fromstring(stripped)
+    except ET.ParseError:
+        return []
+    if _xml_local_name(root.tag) not in ("rss", "feed", "rdf"):
+        return []
+
+    records: List[Dict[str, Any]] = []
+    for elem in root.iter():
+        if _xml_local_name(elem.tag) not in ("item", "entry"):
+            continue
+        sources: Dict[str, str] = {}
+        rec: Dict[str, Any] = {"__sources__": sources, "__feed_event__": True}
+        date_candidates: Dict[str, str] = {}
+        link_candidates: List[Tuple[int, str]] = []
+        desc_candidates: Dict[str, str] = {}
+
+        for child in elem:
+            name = _xml_local_name(child.tag)
+            text = _clean_str("".join(child.itertext()))
+            if name == "title" and text and "Name" not in rec:
+                clean_title = BeautifulSoup(text, "html.parser").get_text(" ", strip=True) if "<" in text else text
+                rec["Name"] = _clean_str(clean_title)
+                sources["Name"] = f"Feed {name}"
+            elif name == "link":
+                href = (child.attrib.get("href") or "").strip()
+                rel = (child.attrib.get("rel") or "alternate").lower()
+                if href:
+                    link_candidates.append((2 if rel == "alternate" else 1, href))
+                elif text:
+                    link_candidates.append((2, text))
+            elif name in ("startdate", "dtstart", "eventdate", "event_date", "pubdate", "published", "updated", "date") and text:
+                date_candidates.setdefault(name, text)
+            elif name in ("author", "creator", "organizer") and "Host" not in rec:
+                author_name = ""
+                for sub in child:
+                    if _xml_local_name(sub.tag) == "name" and sub.text:
+                        author_name = _clean_str(sub.text)
+                        break
+                host_val = author_name or text
+                if host_val:
+                    rec["Host"] = host_val
+                    sources["Host"] = f"Feed {name}"
+            elif name in ("location", "venue") and text and "Location" not in rec:
+                rec["Location"] = text
+                sources["Location"] = f"Feed {name}"
+            elif name in ("content", "encoded", "description", "summary") and text:
+                desc_candidates.setdefault(name, text)
+            elif name in ("guid", "id") and text:
+                rec["__event_identifiers__"] = {f"id:{text}"}
+
+        if link_candidates:
+            link_candidates.sort(key=lambda pair: pair[0], reverse=True)
+            for _, raw_link in link_candidates:
+                resolved = resolve_event_detail_link(raw_link, base_url) or resolve_event_link(raw_link, base_url)
+                if resolved:
+                    rec["Link"] = resolved
+                    rec["__link_priority__"] = 3
+                    sources["Link"] = "Feed link"
+                    break
+
+        for d_key in ("startdate", "dtstart", "eventdate", "event_date", "pubdate", "published", "updated", "date"):
+            if d_key in date_candidates:
+                d_str, t_str = _parse_feed_datetime(date_candidates[d_key])
+                if d_str:
+                    rec["Date"] = d_str
+                    sources["Date"] = f"Feed {d_key}"
+                    if t_str:
+                        rec["Time"] = t_str
+                        sources["Time"] = f"Feed {d_key}"
+                    break
+
+        for desc_key in ("encoded", "content", "description", "summary"):
+            if desc_key in desc_candidates:
+                raw_desc = desc_candidates[desc_key]
+                clean_desc = BeautifulSoup(raw_desc, "html.parser").get_text(" ", strip=True) if "<" in raw_desc else raw_desc
+                clean_desc = _clean_str(clean_desc)
+                if clean_desc:
+                    rec["Description"] = clean_desc[:4000]
+                    sources["Description"] = f"Feed {desc_key}"
+                    break
+
+        if rec.get("Name") or rec.get("Link"):
+            records.append(rec)
+    return records
+
+
+def _extract_direct_json_events(raw_text: str, base_url: str) -> List[Dict[str, Any]]:
+    """Extracts event records when the submitted URL directly returns a JSON event feed/API response."""
+    stripped = (raw_text or "").lstrip("\ufeff \t\r\n")
+    if not stripped or stripped[0] not in ("{", "["):
+        return []
+    try:
+        data = json.loads(stripped)
+    except Exception:
+        return []
+    records = [
+        rec for items in _extract_luma_event_lists(data) for item in items
+        if isinstance(item, dict)
+        and ("event" in item or "api_id" in item or "calendar" in item or "geo_address_info" in item or "ticket_info" in item)
+        and (rec := _parse_luma_event_entry(item, base_url))
+    ]
+    if not records:
+        records = _generic_api_records(data, base_url)
+    if not records and isinstance(data, dict) and any(k in data for k in ("name", "title", "headline", "summary")):
+        single = _read_structured_event(data, base_url)
+        if single.get("Name") or single.get("Link"):
+            records = [single]
+    for rec in records:
+        rec["__feed_event__"] = True
+    return records
+
+
+# ---------------------------------------------------------------------------
 # Main Orchestrator: Multi-Strategy Execution & Mapping
 # ---------------------------------------------------------------------------
 
@@ -2218,7 +2521,6 @@ def extract_rows_from_text(
     Returns:
         Tuple[List[Row], str, Dict[str, Any]]: (Extracted rows, Strategy used, Diagnostics dict).
     """
-    soup = make_soup(html_content)
     listing_url = source_url
     source_url = page_url or source_url
     target_section = getattr(plan, "target_section", None)
@@ -2228,9 +2530,37 @@ def extract_rows_from_text(
     section_diag: Dict[str, Any] = {}
     strategy_counts: Dict[str, int] = {}
     merged_duplicates = 0
-    observed_links = _observed_event_links(soup, source_url) if target_section != "calendars" else []
+    soup: Optional[BeautifulSoup] = None
+    observed_links: List[_ObservedEventLink] = []
+    feed_matched = False
 
-    if target_section == "calendars":
+    if not target_section:
+        if ical_rows := _extract_ical_events(html_content, source_url):
+            raw_records = ical_rows
+            strategy_used = "iCalendar (.ics) feed"
+            strategies_tried = [strategy_used]
+            strategy_counts[strategy_used] = len(raw_records)
+            feed_matched = True
+        elif direct_json_rows := _extract_direct_json_events(html_content, source_url):
+            raw_records = direct_json_rows
+            strategy_used = "JSON API feed"
+            strategies_tried = [strategy_used]
+            strategy_counts[strategy_used] = len(raw_records)
+            feed_matched = True
+        elif feed_rows := _extract_rss_atom_events(html_content, source_url):
+            raw_records = feed_rows
+            strategy_used = "RSS/Atom feed"
+            strategies_tried = [strategy_used]
+            strategy_counts[strategy_used] = len(raw_records)
+            feed_matched = True
+
+    if not feed_matched:
+        soup = make_soup(html_content)
+        observed_links = _observed_event_links(soup, source_url) if target_section != "calendars" else []
+
+    if feed_matched:
+        pass
+    elif target_section == "calendars":
         strategies_tried = ["Section-Targeted Calendars (_extract_calendar_cards)"]
         raw_records = _extract_calendar_cards(soup, source_url, diagnostics=section_diag)
         if raw_records:
@@ -2290,7 +2620,7 @@ def extract_rows_from_text(
         _attach_observed_event_links([
             record for record in raw_records if not record.get("__rendered_link_matched__")
         ], observed_links)
-        listing_rows = _dev_events_listing_rows(soup, source_url)
+        listing_rows = _dev_events_listing_rows(soup, source_url) if soup is not None else {}
         matched_listing_links = set()
         for record in raw_records:
             key = event_url_key(record.get("Link") or "")
@@ -2309,7 +2639,7 @@ def extract_rows_from_text(
     # Diagnostics if no records were found
     is_blocked, block_reason = _is_login_or_block_page(html_content)
     diagnostics: Dict[str, Any] = {
-        "text_length": len(soup.get_text().strip()),
+        "text_length": len(soup.get_text().strip()) if soup is not None else len((html_content or "").strip()),
         "is_block_or_login": is_blocked,
         "block_reason": block_reason,
         "strategies_tried": strategies_tried,
@@ -2324,7 +2654,7 @@ def extract_rows_from_text(
         return [], "No matching records found", diagnostics
 
     # Apply manual CSS selectors if specified by user
-    if manual_selectors:
+    if manual_selectors and soup is not None:
         for col_name, selector in manual_selectors.items():
             if not selector or not selector.strip():
                 continue
@@ -2421,6 +2751,8 @@ def extract_rows_from_text(
             normalized_data["__observed_event_link__"] = item["__observed_event_link__"]
         if item.get("Description"):
             normalized_data["__event_description__"] = _clean_str(item["Description"])
+        if item.get("__feed_event__"):
+            normalized_data["__feed_event__"] = True
         normalized_data["__link_priority__"] = item.get("__link_priority__", 1)
 
         raw_link = normalized_data.get(dedup_link_col, "")

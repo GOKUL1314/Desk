@@ -18,6 +18,7 @@ from app.data_extractor.pagination import ApiRequest, collection_rows, next_api_
 from app.utils.html import make_soup
 from app.utils.logger import logger
 from app.utils.url_safety import UnsafeURLError, validate_url
+from app.utils.waf_detection import detect_waf_block
 
 _IGNORED_API_URL_SUBSTRINGS = (
     "insights/events",
@@ -72,8 +73,32 @@ def next_listing_page(html: str, url: str) -> str | None:
     return None
 
 
+def is_structured_feed(content: str) -> bool:
+    """Returns True for raw iCalendar (.ics), RSS/Atom XML, or JSON API feed responses."""
+    stripped = (content or "").lstrip("\ufeff \t\r\n")
+    if not stripped:
+        return False
+    upper_prefix = stripped[:32].upper()
+    if upper_prefix.startswith("BEGIN:VCALENDAR"):
+        return True
+    if stripped[0] in ("{", "["):
+        try:
+            parsed = json.loads(stripped)
+            return isinstance(parsed, (dict, list))
+        except Exception:
+            return False
+    lower_head = stripped[:512].lower()
+    if lower_head.startswith("<?xml") and any(tag in lower_head for tag in ("<rss", "<feed", "<rdf:rdf")):
+        return True
+    if any(lower_head.startswith(tag) for tag in ("<rss", "<feed", "<rdf:rdf")):
+        return True
+    return False
+
+
 def listing_needs_rendering(url: str, html: str) -> bool:
     """Check for evidence that an HTTP response contains only part of the listing."""
+    if is_structured_feed(html):
+        return False
     if _needs_playwright(url, html):
         return True
     soup = make_soup(html)
@@ -102,6 +127,8 @@ def listing_needs_rendering(url: str, html: str) -> bool:
 
 def _needs_playwright(url: str, html: str) -> bool:
     """Detects whether a web page requires headless browser rendering."""
+    if is_structured_feed(html):
+        return False
     url_lower = url.lower()
     if urlsplit(url).hostname == "airtable.com" or any(k in url_lower for k in ("lu.ma", "luma.com", "eventbrite", "meetup")):
         return True
@@ -136,7 +163,7 @@ def _fetch_httpx(url: str) -> Tuple[bool, str]:
         current_url = validate_url(url)
         headers = {
             "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,text/calendar;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         }
         with httpx.Client(timeout=12.0, follow_redirects=False, headers=headers) as client:
@@ -148,6 +175,9 @@ def _fetch_httpx(url: str) -> Tuple[bool, str]:
                         break
                     current_url = validate_url(urljoin(current_url, location))
                     continue
+                waf_msg = detect_waf_block(resp.status_code, resp.headers, resp.text)
+                if waf_msg:
+                    return False, waf_msg
                 resp.raise_for_status()
                 content_type = (resp.headers.get("content-type") or "").lower()
                 if (
@@ -159,7 +189,7 @@ def _fetch_httpx(url: str) -> Tuple[bool, str]:
                 ):
                     return False, f"Unsupported content type: {content_type.split(';')[0]}"
                 html = resp.text
-                if current_url != url:
+                if current_url != url and not is_structured_feed(html):
                     html = _inject_captured_api_data(html, [], fetch_metadata={"final_url": current_url})
                 return True, html
         return False, "Too many redirects"
@@ -561,6 +591,7 @@ def _render_with_browser(
                 raise
         validate_url(page.url or safe_url)
         nav_status = navigation.status if navigation else None
+        nav_headers = navigation.headers if navigation and hasattr(navigation, "headers") and isinstance(navigation.headers, dict) else {}
 
         # Wait briefly for initial hydration / cards rather than fixed long sleep
         try:
@@ -774,9 +805,14 @@ def _render_with_browser(
 
         final_url = page.url or safe_url
         validate_url(final_url)
-        if nav_status and nav_status >= 400 and not captured_api_payloads:
-            return False, f"HTTP {nav_status}"
         html = page.content()
+        if nav_status and nav_status >= 400 and not captured_api_payloads:
+            waf_msg = detect_waf_block(nav_status, nav_headers, html)
+            return False, waf_msg or f"HTTP {nav_status}"
+        if nav_status == 202 and not captured_api_payloads:
+            waf_msg = detect_waf_block(nav_status, nav_headers, html)
+            if waf_msg:
+                return False, waf_msg
         api_pagination = None
         if paginate_api:
             try:

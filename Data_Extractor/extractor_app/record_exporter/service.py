@@ -36,6 +36,7 @@ from app.record_exporter.page_scraper import (
 )
 from app.schemas import PageDetails
 from app.utils.logger import logger
+from app.utils.waf_detection import is_waf_block_message
 
 
 def _source_event_links(source_url: str) -> list[tuple[dict[str, Any], set[str], int]]:
@@ -201,7 +202,11 @@ async def enrich_events_by_ids(
         await _enrich_events_once(pending, report, rate_limit_deadlines)
     retry_ids = [
         event_id
-        for event_id, outcome in outcomes.items() if outcome["status"] == "failed" or (
+        for event_id, outcome in outcomes.items()
+        if (
+            outcome["status"] == "failed"
+            and not is_waf_block_message(outcome["error"])
+        ) or (
             outcome["status"] == "skipped" and outcome["error"] not in (SKIPPED_NAVIGATION, NO_MEANINGFUL_DETAILS)
         )
     ]
