@@ -7,7 +7,9 @@ import re
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
-# Region / city -> IANA timezone mapping covering all DB regions plus major global hubs.
+from askpg_app.locations import PICKER_LOCATIONS, location_key
+
+# Supplemental regions and aliases that can appear in calendar records.
 _REGION_TIMEZONES: dict[str, str] = {
     # Pacific Time (America/Los_Angeles)
     "alameda": "America/Los_Angeles",
@@ -17,35 +19,24 @@ _REGION_TIMEZONES: dict[str, str] = {
     "berkeley": "America/Los_Angeles",
     "half moon bay": "America/Los_Angeles",
     "hollywood": "America/Los_Angeles",
-    "las vegas": "America/Los_Angeles",
     "long beach": "America/Los_Angeles",
-    "los angeles": "America/Los_Angeles",
     "menlo park": "America/Los_Angeles",
     "mercer island": "America/Los_Angeles",
     "mountain view": "America/Los_Angeles",
     "oakland": "America/Los_Angeles",
     "palo alto": "America/Los_Angeles",
-    "pasadena": "America/Los_Angeles",
-    "portland": "America/Los_Angeles",
     "redmond": "America/Los_Angeles",
     "redwood city": "America/Los_Angeles",
     "redwood shores": "America/Los_Angeles",
     "riverside": "America/Los_Angeles",
     "sacramento": "America/Los_Angeles",
-    "san diego": "America/Los_Angeles",
-    "san francisco": "America/Los_Angeles",
-    "san jose": "America/Los_Angeles",
     "santa barbara": "America/Los_Angeles",
-    "santa clara": "America/Los_Angeles",
     "santa cruz": "America/Los_Angeles",
-    "seattle": "America/Los_Angeles",
     "stanford": "America/Los_Angeles",
     "sunnyvale": "America/Los_Angeles",
-    "vancouver": "America/Vancouver",
 
     # Mountain Time (America/Denver) & Arizona (America/Phoenix)
     "aspen": "America/Denver",
-    "denver": "America/Denver",
     "las cruces": "America/Denver",
     "park city": "America/Denver",
     "saint george": "America/Denver",
@@ -56,20 +47,14 @@ _REGION_TIMEZONES: dict[str, str] = {
     "scottsdale": "America/Phoenix",
 
     # Central Time (America/Chicago) & Mexico
-    "austin": "America/Chicago",
-    "chicago": "America/Chicago",
-    "dallas": "America/Chicago",
     "dallas fort worth": "America/Chicago",
     "glenpool": "America/Chicago",
-    "houston": "America/Chicago",
     "huntsville": "America/Chicago",
     "kansas city": "America/Chicago",
     "lincoln": "America/Chicago",
     "madison": "America/Chicago",
     "milwaukee": "America/Chicago",
-    "minneapolis": "America/Chicago",
     "murfreesboro": "America/Chicago",
-    "nashville": "America/Chicago",
     "new orleans": "America/Chicago",
     "omaha": "America/Chicago",
     "rosemont": "America/Chicago",
@@ -82,10 +67,7 @@ _REGION_TIMEZONES: dict[str, str] = {
     "monterrey": "America/Monterrey",
 
     # Eastern Time (America/New_York / America/Toronto)
-    "atlanta": "America/New_York",
     "baltimore": "America/New_York",
-    "boston": "America/New_York",
-    "brooklyn": "America/New_York",
     "charleston": "America/New_York",
     "charlotte": "America/New_York",
     "charlottesville": "America/New_York",
@@ -96,10 +78,6 @@ _REGION_TIMEZONES: dict[str, str] = {
     "fairborn": "America/New_York",
     "grand rapids": "America/New_York",
     "jersey city": "America/New_York",
-    "miami": "America/New_York",
-    "new york": "America/New_York",
-    "orlando": "America/New_York",
-    "philadelphia": "America/New_York",
     "princeton": "America/New_York",
     "raleigh": "America/New_York",
     "reston": "America/New_York",
@@ -107,9 +85,6 @@ _REGION_TIMEZONES: dict[str, str] = {
     "sandusky": "America/New_York",
     "st petersburg": "America/New_York",
     "tampa": "America/New_York",
-    "washington": "America/New_York",
-    "montreal": "America/Toronto",
-    "toronto": "America/Toronto",
 
     # Atlantic & Hawaii
     "halifax": "America/Halifax",
@@ -118,7 +93,6 @@ _REGION_TIMEZONES: dict[str, str] = {
     # India (Asia/Kolkata)
     "ahmedabad": "Asia/Kolkata",
     "bangalore": "Asia/Kolkata",
-    "bengaluru": "Asia/Kolkata",
     "chandigarh": "Asia/Kolkata",
     "chennai": "Asia/Kolkata",
     "coimbatore": "Asia/Kolkata",
@@ -137,20 +111,15 @@ _REGION_TIMEZONES: dict[str, str] = {
     "noida": "Asia/Kolkata",
     "pune": "Asia/Kolkata",
 
-    # Europe, Middle East & APAC
-    "amsterdam": "Europe/Amsterdam",
-    "barcelona": "Europe/Madrid",
-    "berlin": "Europe/Berlin",
-    "dubai": "Asia/Dubai",
+    # Other international locations
     "dublin": "Europe/Dublin",
-    "london": "Europe/London",
-    "madrid": "Europe/Madrid",
     "melbourne": "Australia/Melbourne",
-    "paris": "Europe/Paris",
-    "singapore": "Asia/Singapore",
-    "sydney": "Australia/Sydney",
-    "tokyo": "Asia/Tokyo",
 }
+_REGION_TIMEZONES.update(
+    {location_key(name): zone for name, zone in PICKER_LOCATIONS.items() if zone}
+)
+INDIAN_REGIONS = tuple(name for name, zone in _REGION_TIMEZONES.items() if zone == "Asia/Kolkata")
+_CITY_KEYS = sorted(_REGION_TIMEZONES, key=len, reverse=True)
 
 _STATE_TIMEZONES: dict[str, str] = {
     "CA": "America/Los_Angeles",
@@ -206,7 +175,7 @@ class ActiveCheck:
 
 
 def _norm(value: str | None) -> str:
-    return " ".join(re.findall(r"[a-z]+", (value or "").casefold()))
+    return " ".join(re.findall(r"[a-z]+", location_key(value or "")))
 
 
 def resolve_region_timezone(
@@ -221,9 +190,9 @@ def resolve_region_timezone(
 
     # Try substring match on multi-part region or location text (longest city keys first)
     combined = f" {norm_region} {_norm(location)} "
-    for city_key, tz_name in _REGION_TIMEZONES.items():
+    for city_key in _CITY_KEYS:
         if len(city_key) >= 4 and f" {city_key} " in combined:
-            return tz_name
+            return _REGION_TIMEZONES[city_key]
 
     # Fallback to US state abbreviation in location (e.g., "San Jose, CA")
     for text in (region or "", location or ""):

@@ -1,10 +1,23 @@
 import datetime as dt
 import unittest
 
+from zoneinfo import ZoneInfo
+
+from askpg_app.locations import PICKER_LOCATIONS
 from askpg_app.timezones import check_event_active, resolve_region_timezone
 
 
 class RegionTimezoneActiveTests(unittest.TestCase):
+    def test_picker_timezones(self) -> None:
+        for name, zone in PICKER_LOCATIONS.items():
+            if zone:
+                with self.subTest(name=name):
+                    self.assertEqual(resolve_region_timezone(name), ZoneInfo(zone).key)
+        self.assertEqual(resolve_region_timezone("York"), "Europe/London")
+        self.assertEqual(resolve_region_timezone(None, "Queens, New York"), "America/New_York")
+        self.assertEqual(resolve_region_timezone("Kraków"), "Europe/Warsaw")
+        self.assertEqual(resolve_region_timezone("Montréal"), "America/Toronto")
+
     def test_region_timezone_resolution(self) -> None:
         self.assertEqual(resolve_region_timezone("San Francisco"), "America/Los_Angeles")
         self.assertEqual(resolve_region_timezone("New York"), "America/New_York")

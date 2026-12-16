@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from askpg_app.locations import location_key
+
 
 @dataclass(frozen=True)
 class CategoryDef:
@@ -263,13 +265,14 @@ _ASIA_PACIFIC_CITIES = {
     "coimbatore", "singapore", "tokyo", "osaka", "seoul", "taipei",
     "hong kong", "bangkok", "jakarta", "kuala lumpur", "manila",
     "ho chi minh city", "sydney", "melbourne", "brisbane", "auckland",
-    "dubai", "tel aviv", "tel aviv yafo", "honolulu",
+    "dubai", "tel aviv", "tel aviv yafo", "honolulu", "india",
 }
 
 _EUROPE_CITIES = {
     "london", "dublin", "paris", "berlin", "amsterdam", "barcelona", "madrid",
     "munich", "zurich", "lisbon", "stockholm", "milan", "rome", "vienna",
     "prague", "warsaw", "brussels", "copenhagen", "oslo", "helsinki",
+    "krakow", "valencia", "riga", "york", "cologne", "mainz",
 }
 
 _AFRICA_CITIES = {
@@ -336,7 +339,7 @@ def classify_event_categories(
 
 def resolve_continent(region: str | None) -> str:
     """Group a region/city into one of the 5 Discover Local Events continents."""
-    norm = " ".join(re.findall(r"[a-z]+", (region or "").casefold()))
+    norm = " ".join(re.findall(r"[a-z]+", location_key(region or "")))
     if not norm:
         return "North America"
     if norm in _ASIA_PACIFIC_CITIES:

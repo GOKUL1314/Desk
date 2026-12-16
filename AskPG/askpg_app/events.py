@@ -19,8 +19,9 @@ from askpg_app.categories import (
 )
 from askpg_app.config import Settings
 from askpg_app.db import readonly_cursor
+from askpg_app.locations import PICKER_LOCATIONS, location_key
 from askpg_app.pricing import Comparison, Offer, compare_offers, listing_offer, seller, ticket_type
-from askpg_app.timezones import check_event_active, format_region_clock, resolve_region_timezone
+from askpg_app.timezones import INDIAN_REGIONS, check_event_active, format_region_clock, resolve_region_timezone
 
 
 class EventSearch(BaseModel):
@@ -57,9 +58,18 @@ class Event(BaseModel):
     registration_status: str | None = None
 
 
+# Only the fixed location patterns below use PostgreSQL regular expressions.
+# Custom city and neighbourhood searches remain literal substring matches.
+_LOCATION_MATCH = """
+    CASE WHEN %s = '' THEN true
+         WHEN %s::boolean THEN lower(concat_ws(' ', region, location)) ~ %s
+         ELSE strpos(lower(concat_ws(' ', region, location)), %s) > 0
+    END
+"""
+
 # Rank title matches above description matches. Include other listings in the
 # same time slot even if their descriptions do not mention the search terms.
-_SEARCH = """
+_SEARCH = f"""
     WITH topics AS (
         SELECT plainto_tsquery('english', topic) AS query
         FROM unnest(%s::text[]) AS topic
@@ -74,11 +84,7 @@ _SEARCH = """
                        ELSE 0 END)
                    FROM topics
                ) END AS relevance,
-               (
-                   %s = ''
-                   OR (%s = 'online' AND lower(concat_ws(' ', region, location)) ~ '(online|virtual|remote|zoom)')
-                   OR (%s <> 'online' AND strpos(lower(concat_ws(' ', region, location)), %s) > 0)
-               ) AS nearby
+               ({_LOCATION_MATCH}) AS nearby
         FROM public.events
         WHERE event_name IS NOT NULL AND btrim(event_name) <> ''
           AND event_date >= %s AND event_date <= %s
@@ -198,14 +204,29 @@ def _offers(rows: list[dict], quotes: dict[int, list[dict]]) -> list[Offer]:
 
 
 _LOCATION_ALIASES: dict[str, str] = {
+    "all cities": "",
     "sf": "san francisco",
     "san francisco, ca": "san francisco",
     "nyc": "new york",
+    "new york city": "new york",
     "blr": "bangalore",
     "bengaluru": "bangalore",
     "online / virtual": "online",
     "virtual": "online",
     "remote": "online",
+}
+
+_LOCATION_PATTERNS = {
+    "online": r"(online|virtual|remote|zoom)",
+    "bangalore": r"\m(bangalore|bengaluru)\M",
+    "montreal": r"\mmontr[eé]al\M",
+    "krakow": r"\mkrak[oó]w\M",
+    "zurich": r"\mz[uü]rich\M",
+    "san jose": r"\msan jos[eé]\M",
+    "york": r"(?<!new )\myork\M",
+    "brooklyn": r"\m(brooklyn|kings county)\M",
+    "kings county": r"\m(brooklyn|kings county)\M",
+    "india": r"\m(" + "|".join(INDIAN_REGIONS) + r")\M",
 }
 
 _USD_RATES: dict[str, float] = {
@@ -234,7 +255,14 @@ _INTEREST_STOPWORDS = {
 
 def _normalize_location(raw: str | None) -> str:
     cleaned = (raw or "").strip().lower()
-    return _LOCATION_ALIASES.get(cleaned, cleaned)
+    key = location_key(cleaned)
+    return _LOCATION_ALIASES.get(key, key if key in _LOCATION_PATTERNS else cleaned)
+
+
+def _location_params(raw: str) -> tuple[str, bool, str, str]:
+    name = _normalize_location(raw)
+    pattern = _LOCATION_PATTERNS.get(name, "")
+    return name, bool(pattern), pattern, name
 
 
 def _price_to_usd(amount: float, currency: str | None) -> float:
@@ -307,10 +335,9 @@ def recommend_events(settings: Settings, search: EventSearch) -> list[Event]:
     earliest_global_date = (now_utc - timedelta(hours=14)).date()
     sql_start = max(earliest_global_date, search.start_date) if search.start_date else earliest_global_date
     topics = [term.strip() for term in search.interests.split(",") if term.strip()]
-    location = _normalize_location(search.location)
     with readonly_cursor(settings) as cursor:
         cursor.execute(_SEARCH, (
-            topics, not topics, location, location, location, location, sql_start,
+            topics, not topics, *_location_params(search.location), sql_start,
             search.end_date or date.max,
             search.earliest, search.earliest, search.latest, search.latest,
         ))
@@ -410,7 +437,7 @@ class BrowseEventsRequest(BaseModel):
         return self
 
 
-_BROWSE = """
+_BROWSE = f"""
     SELECT id, event_name, event_date, event_time, region, location, host_name,
            registration_link, registration_status, created_at,
            left(event_information, 16000) AS event_information
@@ -420,11 +447,7 @@ _BROWSE = """
       AND (%s::date IS NULL OR event_date <= %s::date)
       AND (%s::time IS NULL OR (event_time IS NOT NULL AND event_time >= %s::time))
       AND (%s::time IS NULL OR (event_time IS NOT NULL AND event_time <= %s::time))
-      AND (
-          %s = ''
-          OR (%s = 'online' AND lower(concat_ws(' ', region, location)) ~ '(online|virtual|remote|zoom)')
-          OR (%s <> 'online' AND strpos(lower(concat_ws(' ', region, location)), %s) > 0)
-      )
+      AND ({_LOCATION_MATCH})
     ORDER BY event_date ASC, event_time ASC NULLS LAST, id ASC
     LIMIT 2000
 """
@@ -452,7 +475,6 @@ def browse_events_with_meta(
     earliest_global_date = (now_utc - timedelta(hours=14)).date()
     start_date = search.start_date if search.start_date is not None else earliest_global_date
     end_date = search.end_date
-    location = _normalize_location(search.location)
     raw_interests = search.interests.strip()
 
     with readonly_cursor(settings) as cursor:
@@ -463,7 +485,7 @@ def browse_events_with_meta(
                 end_date, end_date,
                 search.earliest, search.earliest,
                 search.latest, search.latest,
-                location, location, location, location,
+                *_location_params(search.location),
             ),
         )
         columns = [desc[0] for desc in cursor.description]
@@ -606,7 +628,7 @@ def browse_events(settings: Settings, search: BrowseEventsRequest) -> list[Event
 
 
 def list_event_regions(settings: Settings) -> list[str]:
-    """Return distinct non-empty regions from public.events for the city picker."""
+    """Return the configured locations followed by other regions on the calendar."""
     return [item["name"] for item in list_region_counts(settings)]
 
 
@@ -625,11 +647,25 @@ def list_region_counts(settings: Settings) -> list[dict[str, object]]:
         )
         rows = cursor.fetchall()
 
+    labels = {_normalize_location(name): name for name in PICKER_LOCATIONS}
+    calendar_regions: set[str] = set()
     totals: dict[str, int] = defaultdict(int)
     actives: dict[str, int] = defaultdict(int)
     for region, ev_date, ev_time, loc in rows:
         reg = str(region)
-        totals[reg] += 1
+        key = _normalize_location(reg)
+        label = labels.get(key, reg)
+        calendar_regions.add(label)
+        groups = {label}
+        # The country and online filters can include events listed under a city.
+        if key in INDIAN_REGIONS or re.search(r"\bindia\b", loc or "", re.I):
+            groups.add("India")
+        if re.search(_LOCATION_PATTERNS["online"], f"{reg} {loc or ''}", re.I):
+            groups.add("Online")
+        if key in {"brooklyn", "kings county"}:
+            groups.update(("Brooklyn", "Kings County"))
+        for group in groups:
+            totals[group] += 1
         if ev_date is not None and ev_date >= earliest_global_date:
             status = check_event_active(
                 ev_date, ev_time, reg, loc,
@@ -637,19 +673,21 @@ def list_region_counts(settings: Settings) -> list[dict[str, object]]:
                 now_utc=now_utc,
             )
             if status.is_active:
-                actives[reg] += 1
+                for group in groups:
+                    actives[group] += 1
 
-    items = [
+    # Keep the same popular calendar entries alongside the permanent locations.
+    popular = sorted(calendar_regions, key=lambda name: (-actives[name], -totals[name], name))
+    names = dict.fromkeys([*PICKER_LOCATIONS, *popular[:60]])
+    return [
         {
             "name": reg,
             "count": actives[reg],
             "total": totals[reg],
-            "timezone": resolve_region_timezone(reg, default_tz=settings.event_timezone),
+            "timezone": "" if reg == "Online" else resolve_region_timezone(reg, default_tz=settings.event_timezone),
         }
-        for reg in totals
+        for reg in names if reg != "All Cities"
     ]
-    items.sort(key=lambda item: (-int(item["count"]), -int(item["total"]), str(item["name"])))
-    return items[:60]
 
 
 def count_upcoming_events(settings: Settings) -> int:

@@ -12,6 +12,8 @@ A local conversational Q&A web app built with Python, FastAPI, `pg8000`, and the
 
 ## City backgrounds
 
+[`locations.json`](static/cities/locations.json) sets the permanent picker order and each location's IANA time zone. These options stay visible even when no events are scheduled. AskPG also includes other popular regions from the calendar. Both the picker and the server read this file, so restart FastAPI after changing it.
+
 Discover uses local WebP photographs from `static/cities/`. The camera button opens the current photo's source, photographer, and license. The individual photos retain the licenses listed in [photos.json](static/cities/photos.json). The app loads the selected photo on demand and restores the city from browser storage.
 
 To add a city, use a licensed landscape photo and match its filename to the normalized region name, for example `new-york.webp`. Add a `new-york` entry to the catalog with the original title, author, source URL, license, license URL, and CSS `position` for cropping. Check the crop on both a narrow phone and a desktop. Spelling aliases live in `cityPhotoKey()` in `static/app.js`. Unmapped locations use `default.webp`, and the glass background still works if an image is missing.
@@ -32,7 +34,7 @@ uvicorn askpg_app.main:app --host 127.0.0.1 --port 8000
 Open `http://127.0.0.1:8000` in your browser.
 
 
-when the file location changes 
+when the file location changes
 deactivate
 Remove-Item -Recurse -Force .venv
 python -m venv .venv

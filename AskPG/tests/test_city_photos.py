@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
+import re
 import unittest
+
+from askpg_app.locations import PICKER_LOCATIONS, location_key
 
 
 PHOTOS = Path(__file__).resolve().parents[1] / "static" / "cities"
@@ -14,6 +17,18 @@ class CityPhotoTests(unittest.TestCase):
     def test_builtin_picker_and_fallback_photos(self):
         for key in ("all-cities", "online", "default", "san-francisco", "new-york", "bangalore"):
             self.assertIn(key, self.catalog)
+
+    def test_permanent_locations_have_distinct_photos(self):
+        keys = set()
+        for name in PICKER_LOCATIONS:
+            key = re.sub("[^a-z0-9]+", "-", location_key(name))
+            if key == "bengaluru":
+                key = "bangalore"
+            with self.subTest(name=name):
+                self.assertIn(key, self.catalog)
+                self.assertNotIn(key, keys)
+                keys.add(key)
+        self.assertTrue({"york", "new-york", "boston", "tokyo", "montreal", "kings-county"} <= keys)
 
     def test_catalog_and_files_match(self):
         self.assertEqual(set(self.catalog), {path.stem for path in PHOTOS.glob("*.webp")})

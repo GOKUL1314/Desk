@@ -1,12 +1,17 @@
 import unittest
+from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from askpg_app.events import (
     EventSearch,
     _matches_interest_query,
     _matches_price_filter,
     _normalize_location,
+    list_region_counts,
 )
+from askpg_app.locations import PICKER_LOCATIONS
 from askpg_app.pricing import Comparison, Offer
 
 
@@ -45,11 +50,29 @@ class FilterFixTests(unittest.TestCase):
         self.assertFalse(_matches_price_filter("free", [], [{"registration_status": "USD 25"}]))
 
     def test_location_normalization(self) -> None:
+        self.assertEqual(_normalize_location("All Cities"), "")
+        self.assertEqual(_normalize_location("Montréal"), "montreal")
+        self.assertEqual(_normalize_location("Kraków"), "krakow")
         self.assertEqual(_normalize_location("sf"), "san francisco")
         self.assertEqual(_normalize_location("NYC"), "new york")
         self.assertEqual(_normalize_location("Online / Virtual"), "online")
         self.assertEqual(_normalize_location("Remote"), "online")
         self.assertEqual(_normalize_location("Bengaluru"), "bangalore")
+
+    @patch("askpg_app.events.readonly_cursor")
+    def test_picker_includes_locations_without_events_and_merges_aliases(self, cursor):
+        names = ["Bengaluru", "Bangalore", "Hyderabad", "Montreal", "Montréal", "Brooklyn"]
+        cursor.return_value.__enter__.return_value.fetchall.return_value = [
+            (name, date(2099, 1, 1), None, "Venue") for name in names
+        ]
+        items = list_region_counts(SimpleNamespace(event_timezone="UTC"))
+        counts = {item["name"]: item["count"] for item in items}
+        self.assertEqual(list(counts), [n for n in PICKER_LOCATIONS if n != "All Cities"] + ["Hyderabad"])
+        self.assertEqual(counts["Bengaluru"], 2)
+        self.assertEqual(counts["India"], 3)
+        self.assertEqual(counts["Montréal"], 2)
+        self.assertEqual(counts["Kings County"], 1)
+        self.assertEqual(counts["Tokyo"], 0)
 
     def test_flexible_interest_keyword_matching(self) -> None:
         self.assertTrue(_matches_interest_query("live music", "Jazz Music Showcase at Fillmore"))

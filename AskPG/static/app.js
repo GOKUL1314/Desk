@@ -565,18 +565,24 @@
     .catch(() => null);
   let photoRequest = 0;
 
+  function citySearchText(city) {
+    return city.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  }
+
   function cityPhotoKey(city) {
-    const slug = city.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-      .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const slug = citySearchText(city).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     switch (slug) {
+      case "virtual":
+      case "remote":
       case "online-virtual": return "online";
+      case "blr":
       case "bengaluru": return "bangalore";
       case "new-york-city":
       case "nyc": return "new-york";
       case "sf": return "san-francisco";
       case "washington-d-c":
       case "washington-dc": return "washington";
-      default: return slug;
+      default: return slug || citySearchText(city);
     }
   }
 
@@ -641,6 +647,16 @@
   ];
   let cityHighlightIndex = -1;
 
+  function findCity(name) {
+    const key = cityPhotoKey(name);
+    return cityCatalog.find((item) => cityPhotoKey(item.name) === key);
+  }
+
+  function locationQuery(name) {
+    if (name === "All Cities") return "";
+    return findCity(name)?.regionName || name;
+  }
+
   function loadStoredCity() {
     try {
       return localStorage.getItem("askpg_selected_city") || "";
@@ -675,17 +691,17 @@
     showCityPhoto(selectedCity);
     if (selectedCity === "All Cities") {
       heroEyebrow.textContent = "Exploring events across";
-    } else if (selectedCity === "Online / Virtual") {
+    } else if (selectedCity === "Online") {
       heroEyebrow.textContent = "Join from anywhere";
     } else {
       heroEyebrow.textContent = "Upcoming events in";
     }
-    cityOnlineBtn.classList.toggle("is-active", selectedCity === "Online / Virtual");
+    cityOnlineBtn.classList.toggle("is-active", selectedCity === "Online");
   }
 
   function selectCity(city, { close = true, refresh = true } = {}) {
     const cleaned = String(city || "").trim() || "All Cities";
-    selectedCity = cleaned;
+    selectedCity = findCity(cleaned)?.name || cleaned;
     try {
       localStorage.setItem("askpg_selected_city", selectedCity);
     } catch {
@@ -739,8 +755,13 @@
   }
 
   function renderCityOptions(query = "") {
-    const q = query.trim().toLowerCase();
-    const matches = cityCatalog.filter((item) => !q || item.name.toLowerCase().includes(q));
+    const q = citySearchText(query);
+    // Put exact matches first so pressing Enter on "York" never picks New York.
+    const exact = q ? findCity(q) : null;
+    const matches = cityCatalog.filter((item) =>
+      item !== exact && (!q || citySearchText(item.name).includes(q) || cityPhotoKey(item.name).includes(q))
+    );
+    if (exact) matches.unshift(exact);
     cityListHeading.textContent = q ? "Matching locations" : "Available locations";
     cityOptionsList.innerHTML = "";
 
@@ -759,7 +780,7 @@
           : "";
       btn.innerHTML = `
         <span class="city-option-left">
-          ${item.isAll ? globeSvg : pinSvg}
+          ${item.isAll || item.name === "Online" ? globeSvg : pinSvg}
           <span class="city-option-name"></span>
         </span>
         ${countBadge}
@@ -769,8 +790,7 @@
       cityOptionsList.appendChild(btn);
     });
 
-    const hasExactMatch = matches.some((item) => item.name.toLowerCase() === q);
-    if (q && !hasExactMatch) {
+    if (q && !exact) {
       const customBtn = document.createElement("button");
       customBtn.type = "button";
       customBtn.role = "option";
@@ -856,10 +876,10 @@
   });
 
   cityOnlineBtn.addEventListener("click", () => {
-    if (selectedCity === "Online / Virtual") {
+    if (selectedCity === "Online") {
       selectCity("All Cities");
     } else {
-      selectCity("Online / Virtual");
+      selectCity("Online");
     }
   });
 
@@ -893,7 +913,7 @@
           if (!detected) throw new Error("City not found");
 
           // Match against available DB regions first if there is a close match
-          const matchedRegion = cityCatalog.find(
+          const matchedRegion = findCity(detected) || cityCatalog.find(
             (c) =>
               !c.isAll &&
               (c.name.toLowerCase().includes(detected.toLowerCase()) ||
@@ -922,12 +942,8 @@
 
   /* ==================== PER-CITY TIMEZONE DATE HELPERS ==================== */
   function getActiveCityTimezone() {
-    if (selectedCity && selectedCity !== "All Cities" && selectedCity !== "Online / Virtual") {
-      const hit = cityCatalog.find(
-        (c) => !c.isAll && c.name.toLowerCase() === selectedCity.toLowerCase() && c.timezone
-      );
-      if (hit && hit.timezone) return hit.timezone;
-    }
+    const hit = findCity(selectedCity);
+    if (hit?.timezone) return hit.timezone;
     return serverTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   }
 
@@ -1352,7 +1368,7 @@
     const eventSearchPayload = eventSearchEnabled
       ? {
           interests: advancedFilters.interests || "",
-          location: selectedCity === "All Cities" ? "" : selectedCity,
+          location: locationQuery(selectedCity),
           start_date: advancedFilters.startDate || null,
           end_date: advancedFilters.endDate || null,
           earliest: advancedFilters.earliestTime ? `${advancedFilters.earliestTime}:00` : null,
@@ -1501,22 +1517,31 @@
     return "Upcoming Events";
   }
 
-  function populateCityMenu(regionCounts, totalUpcoming) {
-    const list = [{ name: "All Cities", count: totalUpcoming, isAll: true }];
-    if (Array.isArray(regionCounts)) {
-      regionCounts.forEach((item) => {
-        if (typeof item === "string" && item.trim()) {
-          list.push({ name: item.trim() });
-        } else if (item && item.name) {
-          list.push({
-            name: String(item.name).trim(),
-            count: Number(item.count || 0),
-            timezone: item.timezone || "",
-          });
-        }
-      });
+  function populateCityMenu(locations, regionCounts, totalUpcoming) {
+    // Keep the configured order, then append other places from the live calendar.
+    const places = new Map([["all-cities", { name: "All Cities", count: totalUpcoming, isAll: true }]]);
+    for (const [name, timezone] of Object.entries(locations)) {
+      if (name !== "All Cities") places.set(cityPhotoKey(name), { name, timezone });
     }
-    cityCatalog = list;
+    for (const item of regionCounts) {
+      const name = (typeof item === "string" ? item : item?.name)?.trim();
+      if (!name) continue;
+      const key = cityPhotoKey(name);
+      if (key === "all-cities") continue;
+      const place = places.get(key) || { name, timezone: item.timezone };
+      // Keep the calendar's spelling for searches, e.g. Montréal shown as one option.
+      place.regionName = name;
+      if (typeof item.count === "number") place.count = (place.count || 0) + item.count;
+      places.set(key, place);
+    }
+    cityCatalog = [...places.values()];
+    const displayName = (name) => findCity(name)?.name || name;
+    const selectedName = displayName(selectedCity);
+    if (selectedName !== selectedCity) {
+      selectedCity = selectedName;
+      updateCityHeaderCopy();
+    }
+    recentCities = [...new Set(recentCities.filter((c) => typeof c === "string").map(displayName))];
     renderRecentCities();
     renderCityOptions(citySearchInput.value);
   }
@@ -1554,12 +1579,7 @@
       interests: interestParts.join(", "),
       category: effectiveCategory,
       host: overrides.host || "",
-      location:
-        overrides.location !== undefined
-          ? overrides.location
-          : selectedCity === "All Cities"
-          ? ""
-          : selectedCity,
+      location: locationQuery(overrides.location ?? selectedCity),
       start_date: advancedFilters.startDate || null,
       end_date: advancedFilters.endDate || null,
       earliest: advancedFilters.earliestTime ? `${advancedFilters.earliestTime}:00` : null,
@@ -1685,11 +1705,12 @@
       .filter(Boolean);
 
     const filtered = EVENTS.filter((ev) => {
-      const cityLower = selectedCity.toLowerCase();
       const cityOk =
         selectedCity === "All Cities" ||
-        (selectedCity === "Online / Virtual" && `${ev.location} ${ev.city}`.toLowerCase().includes("online")) ||
-        `${ev.city} ${ev.location}`.toLowerCase().includes(cityLower);
+        (selectedCity === "Online" && /online|virtual|remote|zoom/i.test(ev.location)) ||
+        (selectedCity === "India" && findCity(ev.city)?.timezone === "Asia/Kolkata") ||
+        cityPhotoKey(ev.city) === cityPhotoKey(selectedCity) ||
+        citySearchText(ev.location).includes(citySearchText(selectedCity));
       const filterOk = activeFilter === "all" || ev.categories.includes(activeFilter);
 
       const startOk = !advancedFilters.startDate || ev.eventDate >= advancedFilters.startDate;
@@ -2498,31 +2519,27 @@
   window.addEventListener("hashchange", handleHashRoute);
 
   /* ==================== INIT ==================== */
-  fetch("api/events/options")
-    .then((r) => (r.ok ? r.json() : { enabled: false }))
-    .then((opts) => {
-      eventSearchEnabled = Boolean(opts && opts.enabled);
-      if (eventSearchEnabled) {
-        serverTimezone = opts.timezone || "";
-        if (opts.today) {
-          const [y, m, d] = String(opts.today).split("-").map(Number);
-          if (y && m && d) {
-            todayDate = new Date(y, m - 1, d);
-            const wknd = getUpcomingWeekend(todayDate);
-            upcomingSat = wknd.sat;
-            upcomingSun = wknd.sun;
-            satIso = toIsoDate(upcomingSat);
-          }
-        }
-        populateCityMenu(opts.region_counts || opts.regions || [], opts.total_upcoming);
-        syncQuickPillStates();
-        renderDiscoverTimeline();
-        if (window.location.hash) handleHashRoute();
+  Promise.all([
+    fetch("static/cities/locations.json").then((r) => r.ok ? r.json() : {}).catch(() => ({})),
+    fetch("api/events/options").then((r) => r.ok ? r.json() : {}).catch(() => ({})),
+  ]).then(([locations, opts]) => {
+    eventSearchEnabled = Boolean(opts.enabled);
+    populateCityMenu(locations, opts.region_counts || opts.regions || cityCatalog, opts.total_upcoming);
+    serverTimezone = opts.timezone || "";
+    if (opts.today) {
+      const [y, m, d] = String(opts.today).split("-").map(Number);
+      if (y && m && d) {
+        todayDate = new Date(y, m - 1, d);
+        const wknd = getUpcomingWeekend(todayDate);
+        upcomingSat = wknd.sat;
+        upcomingSun = wknd.sun;
+        satIso = toIsoDate(upcomingSat);
       }
-    })
-    .catch(() => {
-      eventSearchEnabled = false;
-    });
+    }
+    syncQuickPillStates();
+    renderDiscoverTimeline();
+    if (eventSearchEnabled && window.location.hash) handleHashRoute();
+  });
 
   renderCategoryGrid([]);
   updateCityHeaderCopy();
