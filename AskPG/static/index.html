@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AskPG — Discover &amp; Database Q&amp;A</title>
+  <link rel="preload" href="static/cities/photos.json" as="fetch" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -14,6 +15,20 @@
 </head>
 <body>
   <div class="app-shell">
+    <div id="city-backdrop" aria-hidden="true"></div>
+    <button id="photo-info" type="button" popovertarget="photo-credit" aria-label="Background photo credits" title="Background photo credits" hidden>
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/>
+        <circle cx="12" cy="13" r="4"/>
+      </svg>
+    </button>
+    <aside id="photo-credit" popover aria-label="Background photo credits">
+      <a id="photo-source" target="_blank" rel="noopener noreferrer"></a>
+      <span id="photo-author"></span>
+      <a id="photo-license" target="_blank" rel="noopener noreferrer"></a>
+      <small>Wikimedia Commons · Converted to WebP and cropped to fit your screen.</small>
+    </aside>
+
     <!-- Top Navigation Bar -->
     <header class="top-nav">
       <div class="top-nav-inner">
@@ -83,94 +98,8 @@
     <!-- VIEW 1: DISCOVER (Desktop & Mobile Hero + Timeline) -->
     <section id="view-discover" class="view-section is-active" aria-label="Discover events">
       <div class="hero-banner">
-        <div class="hero-bg-art" aria-hidden="true">
-          <!-- Pastel San Francisco / Coastal Skyline SVG Illustration -->
-          <svg viewBox="0 0 640 280" preserveAspectRatio="xMaxYMax slice" class="hero-svg">
-            <defs>
-              <linearGradient id="sky-wash" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#f3ecff" stop-opacity="0" />
-                <stop offset="55%" stop-color="#e9d8ff" stop-opacity="0.7" />
-                <stop offset="100%" stop-color="#ffe5d9" stop-opacity="0.85" />
-              </linearGradient>
-              <linearGradient id="hill-far" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#cbb7f6" />
-                <stop offset="100%" stop-color="#dfd5fb" />
-              </linearGradient>
-              <linearGradient id="hill-mid" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#a88de8" />
-                <stop offset="100%" stop-color="#cbbef6" />
-              </linearGradient>
-              <linearGradient id="water-wash" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#d7defc" />
-                <stop offset="100%" stop-color="#c3d4f8" />
-              </linearGradient>
-            </defs>
-            <rect width="640" height="280" fill="url(#sky-wash)" />
-            <!-- Soft clouds -->
-            <ellipse cx="470" cy="52" rx="110" ry="26" fill="#ffffff" opacity="0.55" />
-            <ellipse cx="260" cy="70" rx="90" ry="20" fill="#ffffff" opacity="0.45" />
-            <!-- Distant hills -->
-            <path d="M120 195 Q210 115 310 155 T500 140 T640 165 L640 280 L120 280 Z" fill="url(#hill-far)" opacity="0.75" />
-            <path d="M90 210 Q180 145 275 180 T460 170 T640 195 L640 280 L90 280 Z" fill="url(#hill-mid)" opacity="0.55" />
-            <!-- Bay water -->
-            <path d="M180 205 L640 205 L640 280 L180 280 Z" fill="url(#water-wash)" opacity="0.75" />
-            <!-- Golden Gate Bridge -->
-            <g stroke="#e25d3b" fill="none" stroke-linecap="round">
-              <path d="M235 170 Q315 110 395 162 Q475 205 555 152" stroke-width="2.4" opacity="0.9" />
-              <line x1="210" y1="184" x2="575" y2="184" stroke-width="4" />
-              <!-- Left Tower -->
-              <path d="M312 68 L312 204 M326 68 L326 204" stroke-width="5.5" />
-              <line x1="312" y1="90" x2="326" y2="90" stroke-width="4" />
-              <line x1="312" y1="118" x2="326" y2="118" stroke-width="4" />
-              <line x1="312" y1="146" x2="326" y2="146" stroke-width="4" />
-              <!-- Right Tower -->
-              <path d="M462 114 L462 204 M472 114 L472 204" stroke-width="4" />
-              <line x1="462" y1="132" x2="472" y2="132" stroke-width="3" />
-              <line x1="462" y1="154" x2="472" y2="154" stroke-width="3" />
-              <!-- Vertical suspenders -->
-              <line x1="270" y1="150" x2="270" y2="184" stroke-width="1" opacity="0.65" />
-              <line x1="292" y1="130" x2="292" y2="184" stroke-width="1" opacity="0.65" />
-              <line x1="348" y1="132" x2="348" y2="184" stroke-width="1" opacity="0.65" />
-              <line x1="372" y1="148" x2="372" y2="184" stroke-width="1" opacity="0.65" />
-              <line x1="400" y1="165" x2="400" y2="184" stroke-width="1" opacity="0.65" />
-              <line x1="430" y1="168" x2="430" y2="184" stroke-width="1" opacity="0.65" />
-            </g>
-            <!-- Tiny sailboats -->
-            <polygon points="358,218 364,205 367,218" fill="#ffffff" opacity="0.9" />
-            <polygon points="416,226 420,217 423,226" fill="#ffffff" opacity="0.85" />
-            <!-- Painted Ladies pastel houses on the right -->
-            <g transform="translate(470, 146)">
-              <rect x="0" y="34" width="32" height="58" rx="2" fill="#e9e2fb" stroke="#c4b5fd" stroke-width="1" />
-              <polygon points="-2,34 16,14 34,34" fill="#a78bfa" />
-              <rect x="6" y="42" width="7" height="10" rx="1" fill="#ffffff" />
-              <rect x="19" y="42" width="7" height="10" rx="1" fill="#ffffff" />
-
-              <rect x="34" y="26" width="36" height="66" rx="2" fill="#fde68a" stroke="#f59e0b" stroke-width="0.8" />
-              <polygon points="32,26 52,6 72,26" fill="#f59e0b" opacity="0.7" />
-              <rect x="41" y="36" width="8" height="11" rx="1" fill="#ffffff" />
-              <rect x="55" y="36" width="8" height="11" rx="1" fill="#ffffff" />
-
-              <rect x="72" y="20" width="38" height="72" rx="2" fill="#fbcfe8" stroke="#f472b6" stroke-width="0.8" />
-              <polygon points="70,20 91,0 112,20" fill="#e879f9" opacity="0.65" />
-              <rect x="80" y="32" width="8" height="12" rx="1" fill="#ffffff" />
-              <rect x="94" y="32" width="8" height="12" rx="1" fill="#ffffff" />
-
-              <rect x="112" y="28" width="40" height="64" rx="2" fill="#bbf7d0" stroke="#4ade80" stroke-width="0.8" />
-              <polygon points="110,28 132,8 154,28" fill="#34d399" opacity="0.7" />
-              <rect x="120" y="38" width="8" height="11" rx="1" fill="#ffffff" />
-              <rect x="136" y="38" width="8" height="11" rx="1" fill="#ffffff" />
-            </g>
-            <!-- Soft white mist fade at bottom -->
-            <linearGradient id="bottom-fade" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="1" />
-            </linearGradient>
-            <rect x="0" y="210" width="640" height="70" fill="url(#bottom-fade)" />
-          </svg>
-        </div>
-
         <div class="hero-content">
-          <p id="hero-eyebrow" class="hero-eyebrow">Your weekend in</p>
+          <p id="hero-eyebrow" class="hero-eyebrow">Exploring events across</p>
           <div class="city-picker-wrap">
             <button id="city-picker-btn" class="city-picker-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
               <span class="city-pin-badge" aria-hidden="true">
@@ -179,7 +108,7 @@
                   <circle cx="12" cy="10" r="3" />
                 </svg>
               </span>
-              <span id="current-city-label">San Francisco</span>
+              <span id="current-city-label">All Cities</span>
               <span class="city-chevron-badge" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="6 9 12 15 18 9" />

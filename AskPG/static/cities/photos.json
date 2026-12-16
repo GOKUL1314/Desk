@@ -1,0 +1,530 @@
+{
+  "alameda": {
+    "title": "USS Hornet at Alameda 1",
+    "author": "Stan Shebs",
+    "source": "https://commons.wikimedia.org/wiki/File:USS_Hornet_at_Alameda_1.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "63% 40%"
+  },
+  "all-cities": {
+    "title": "Golden Gate Bridge seen from Battery Spencer",
+    "author": "Christoph Strässler",
+    "source": "https://commons.wikimedia.org/wiki/File:Golden_Gate_Bridge_seen_from_Battery_Spencer.jpg",
+    "license": "CC BY-SA 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/2.0",
+    "position": "22% 0%"
+  },
+  "anaheim": {
+    "title": "Angelstadiummarch2019",
+    "author": "CrispyCream27",
+    "source": "https://commons.wikimedia.org/wiki/File:Angelstadiummarch2019.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "53% 60%"
+  },
+  "aspen": {
+    "title": "Aspen Mountain spring skiing over Aspen",
+    "author": "Wolfgang Moroder",
+    "source": "https://commons.wikimedia.org/wiki/File:Aspen_Mountain_spring_skiing_over_Aspen.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "49% 40%"
+  },
+  "atlanta": {
+    "title": "A2ATL20250614-0721 (cropped)",
+    "author": "AtlChampion",
+    "source": "https://commons.wikimedia.org/wiki/File:A2ATL20250614-0721_(cropped).jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "41% 30%"
+  },
+  "austin": {
+    "title": "Austin August 2019 19 (skyline and Lady Bird Lake)",
+    "author": "Michael Barera",
+    "source": "https://commons.wikimedia.org/wiki/File:Austin_August_2019_19_(skyline_and_Lady_Bird_Lake).jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "57% 22%"
+  },
+  "baltimore": {
+    "title": "Inner Harbor Aerial 2022",
+    "author": "Matthew Binebrink",
+    "source": "https://commons.wikimedia.org/wiki/File:Inner_Harbor_Aerial_2022.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "53% 35%"
+  },
+  "bangalore": {
+    "title": "Lighting of Vidhana Soudha",
+    "author": "Yashaswi.jayakumar",
+    "source": "https://commons.wikimedia.org/wiki/File:Lighting_of_Vidhana_Soudha.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "50% 56%"
+  },
+  "bellevue": {
+    "title": "Bellevue Downtown Aerial, May 2025",
+    "author": "Spicypepper999",
+    "source": "https://commons.wikimedia.org/wiki/File:Bellevue_Downtown_Aerial,_May_2025.jpg",
+    "license": "CC0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "position": "48% 65%"
+  },
+  "bellingham": {
+    "title": "Bellingham Boardwalk",
+    "author": "Fernando Gonzalez",
+    "source": "https://commons.wikimedia.org/wiki/File:Bellingham_Boardwalk.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "61% 56%"
+  },
+  "boston": {
+    "title": "Back Bay skyline and Charles River from above the Fenway, Boston, 2026-12-01",
+    "author": "Alexander Szeremeta",
+    "source": "https://commons.wikimedia.org/wiki/File:Back_Bay_skyline_and_Charles_River_from_above_the_Fenway,_Boston,_2026-12-01.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "67% 25%"
+  },
+  "charleston": {
+    "title": "East Battery Street Charleston Aug2010",
+    "author": "Chris Pruitt",
+    "source": "https://commons.wikimedia.org/wiki/File:East_Battery_Street_Charleston_Aug2010.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "67% 30%"
+  },
+  "charlottesville": {
+    "title": "University of Virginia Rotunda 2006",
+    "author": "Aaron Josephson; cropped by Ibn Battuta",
+    "source": "https://commons.wikimedia.org/wiki/File:University_of_Virginia_Rotunda_2006.jpg",
+    "license": "Public domain",
+    "licenseUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+    "position": "56% 2%"
+  },
+  "chattanooga": {
+    "title": "Walnut Street Bridge 02",
+    "author": "Ɱ",
+    "source": "https://commons.wikimedia.org/wiki/File:Walnut_Street_Bridge_02.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "67% 65%"
+  },
+  "chicago": {
+    "title": "Chicago River ferry b",
+    "author": "John Picken, derivative by Georgfotoart",
+    "source": "https://commons.wikimedia.org/wiki/File:Chicago_River_ferry_b.jpg",
+    "license": "CC BY 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0",
+    "position": "58% 48%"
+  },
+  "columbia": {
+    "title": "South Carolina State House",
+    "author": "HaloMasterMind",
+    "source": "https://commons.wikimedia.org/wiki/File:South_Carolina_State_House.JPG",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "55% 35%"
+  },
+  "columbus": {
+    "title": "Downtown Columbus View from Main St Bridge - edit1",
+    "author": "Paul Wasneski",
+    "source": "https://commons.wikimedia.org/wiki/File:Downtown_Columbus_View_from_Main_St_Bridge_-_edit1.jpg",
+    "license": "Public domain",
+    "licenseUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+    "position": "47% 20%"
+  },
+  "dallas": {
+    "title": "Reunion Tower - Dallas Skyline (48850331256)",
+    "author": "Shiva Shenoy from Flower Mound, United States",
+    "source": "https://commons.wikimedia.org/wiki/File:Reunion_Tower_-_Dallas_Skyline_(48850331256).jpg",
+    "license": "CC BY 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0",
+    "position": "22% 22%"
+  },
+  "dallas-fort-worth": {
+    "title": "Fort Worth Stock Yards Entrance Wiki (1 of 1)",
+    "author": "Renelibrary",
+    "source": "https://commons.wikimedia.org/wiki/File:Fort_Worth_Stock_Yards_Entrance_Wiki_(1_of_1).jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "45% 60%"
+  },
+  "default": {
+    "title": "Morning Light - Flickr - Petersrockypics",
+    "author": "Petersrockypics",
+    "source": "https://commons.wikimedia.org/wiki/File:Morning_Light_-_Flickr_-_Petersrockypics.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "72% 48%"
+  },
+  "denver": {
+    "title": "Denver, Colorado skyline (cropped 3x5)",
+    "author": "Quintin Soloviev",
+    "source": "https://commons.wikimedia.org/wiki/File:Denver,_Colorado_skyline_(cropped_3x5).jpg",
+    "license": "CC BY 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0",
+    "position": "47% 34%"
+  },
+  "fairborn": {
+    "title": "Downtown Fairborn, 5-12-2021 - 51178239065",
+    "author": "loganrickert",
+    "source": "https://commons.wikimedia.org/wiki/File:Downtown_Fairborn,_5-12-2021_-_51178239065.jpg",
+    "license": "CC BY 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0",
+    "position": "39% 65%"
+  },
+  "glenpool": {
+    "title": "Glenpool Conference Center pond view",
+    "author": "Glenpool, Oklahoma",
+    "source": "https://commons.wikimedia.org/wiki/File:Glenpool_Conference_Center_pond_view.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "45% 60%"
+  },
+  "grand-rapids": {
+    "title": "City on The River (22793909062)",
+    "author": "Russell Sekeet",
+    "source": "https://commons.wikimedia.org/wiki/File:City_on_The_River_(22793909062).jpg",
+    "license": "CC BY 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0",
+    "position": "65% 45%"
+  },
+  "guadalajara": {
+    "title": "Catedral de Guadalajara, México - noche",
+    "author": "Juan Carlos Fonseca Mata",
+    "source": "https://commons.wikimedia.org/wiki/File:Catedral_de_Guadalajara,_M%C3%A9xico_-_noche.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "50% 0%"
+  },
+  "half-moon-bay": {
+    "title": "Half Moon Bay State Beach 1",
+    "author": "Seano1~commonswiki (attributed on Wikimedia Commons)",
+    "source": "https://commons.wikimedia.org/wiki/File:Half_Moon_Bay_State_Beach_1.jpg",
+    "license": "CC BY 2.5",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.5",
+    "position": "61% 75%"
+  },
+  "halifax": {
+    "title": "Halifax Harbour Sunset Skyline, Nova Scotia (24237034620)",
+    "author": "Tony Webster from Minneapolis, Minnesota",
+    "source": "https://commons.wikimedia.org/wiki/File:Halifax_Harbour_Sunset_Skyline,_Nova_Scotia_(24237034620).jpg",
+    "license": "CC BY-SA 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/2.0",
+    "position": "52% 60%"
+  },
+  "hollywood": {
+    "title": "Hollywood boulevard from kodak theatre",
+    "author": "Diliff",
+    "source": "https://commons.wikimedia.org/wiki/File:Hollywood_boulevard_from_kodak_theatre.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "56% 46%"
+  },
+  "honolulu": {
+    "title": "Waikiki Beach (2024)-L1004709",
+    "author": "Frank Schulenburg",
+    "source": "https://commons.wikimedia.org/wiki/File:Waikiki_Beach_(2024)-L1004709.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "60% 65%"
+  },
+  "houston": {
+    "title": "Downtown Houston, TX Skyline - 2018",
+    "author": "David Daniel Turner",
+    "source": "https://commons.wikimedia.org/wiki/File:Downtown_Houston,_TX_Skyline_-_2018.jpg",
+    "license": "CC BY 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0",
+    "position": "52% 7%"
+  },
+  "huntsville": {
+    "title": "Huntsville Art Museum - front façade and stairs 2023",
+    "author": "American Diabetio",
+    "source": "https://commons.wikimedia.org/wiki/File:Huntsville_Art_Museum_-_front_fa%C3%A7ade_and_stairs_2023.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "47% 52%"
+  },
+  "hyderabad": {
+    "title": "Charminar, Hyderabad, Telangana",
+    "author": "Hari Om Prakash",
+    "source": "https://commons.wikimedia.org/wiki/File:Charminar,_Hyderabad,_Telangana.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "47% 24%"
+  },
+  "jersey-city": {
+    "title": "Jersey City skyline with the Colgate Clock, Jersey City, New Jersey",
+    "author": "Christian David",
+    "source": "https://commons.wikimedia.org/wiki/File:Jersey_City_skyline_with_the_Colgate_Clock,_Jersey_City,_New_Jersey.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "55% 47%"
+  },
+  "kansas-city": {
+    "title": "KCUnionStation",
+    "author": "John LeCoque",
+    "source": "https://commons.wikimedia.org/wiki/File:KCUnionStation.jpg",
+    "license": "Public domain",
+    "licenseUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+    "position": "54% 23%"
+  },
+  "las-cruces": {
+    "title": "Las Cruces and the Organ Mountains",
+    "author": "User:Sanogo700",
+    "source": "https://commons.wikimedia.org/wiki/File:Las_Cruces_and_the_Organ_Mountains.jpg",
+    "license": "CC BY 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/3.0",
+    "position": "56% 15%"
+  },
+  "las-vegas": {
+    "title": "Center Strip Before Sunrise",
+    "author": "Eric Kilby",
+    "source": "https://commons.wikimedia.org/wiki/File:Center_Strip_Before_Sunrise.jpg",
+    "license": "CC BY-SA 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/2.0",
+    "position": "60% 46%"
+  },
+  "lincoln": {
+    "title": "Lincoln, Nebraska skyline",
+    "author": "Quintin Soloviev",
+    "source": "https://commons.wikimedia.org/wiki/File:Lincoln,_Nebraska_skyline.jpg",
+    "license": "CC BY 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0",
+    "position": "82% 45%"
+  },
+  "long-beach": {
+    "title": "Long Beach CA Photo Don Ramey Logan",
+    "author": "Photograph by Don Ramey Logan",
+    "source": "https://commons.wikimedia.org/wiki/File:Long_Beach_CA_Photo_Don_Ramey_Logan.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "58% 60%"
+  },
+  "los-angeles": {
+    "title": "Hollywood Sign",
+    "author": "Thomas Wolf, www.foto-tw.de",
+    "source": "https://commons.wikimedia.org/wiki/File:Hollywood_Sign.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "53% 65%"
+  },
+  "madison": {
+    "title": "Wisconsin State Capitol Building 6",
+    "author": "Wikideas1",
+    "source": "https://commons.wikimedia.org/wiki/File:Wisconsin_State_Capitol_Building_6.jpg",
+    "license": "CC0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "position": "49% 0%"
+  },
+  "menlo-park": {
+    "title": "Menlo Park station building, January 2010",
+    "author": "Ron Reiring from Inland Empire of Southern California, USA",
+    "source": "https://commons.wikimedia.org/wiki/File:Menlo_Park_station_building,_January_2010.jpeg",
+    "license": "CC BY 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0",
+    "position": "51% 18%"
+  },
+  "mercer-island": {
+    "title": "Aerial photo of Mercer Island, Washington",
+    "author": "Dllu",
+    "source": "https://commons.wikimedia.org/wiki/File:Aerial_photo_of_Mercer_Island,_Washington.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "55% 35%"
+  },
+  "mesa": {
+    "title": "Mesa Arts Center - West - 2009-09-16",
+    "author": "Cygnusloop99",
+    "source": "https://commons.wikimedia.org/wiki/File:Mesa_Arts_Center_-_West_-_2009-09-16.JPG",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "37% 6%"
+  },
+  "mexico-city": {
+    "title": "Bellas Artes 01",
+    "author": "Xavier Quetzalcoatl Contreras Castillo",
+    "source": "https://commons.wikimedia.org/wiki/File:Bellas_Artes_01.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "51% 2%"
+  },
+  "miami": {
+    "title": "Miami skyline across Biscayne Bay 01",
+    "author": "Wilfredo Rodríguez (Wilfredor)",
+    "source": "https://commons.wikimedia.org/wiki/File:Miami_skyline_across_Biscayne_Bay_01.jpg",
+    "license": "CC0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "position": "60% 38%"
+  },
+  "milwaukee": {
+    "title": "Milwaukee Skyline w New NW Mutual Building 2025 by Isaac Rowlett",
+    "author": "Bfkenney",
+    "source": "https://commons.wikimedia.org/wiki/File:Milwaukee_Skyline_w_New_NW_Mutual_Building_2025_by_Isaac_Rowlett.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "46% 35%"
+  },
+  "montreal": {
+    "title": "Montreal, Quebec skyline",
+    "author": "Quintin Soloviev",
+    "source": "https://commons.wikimedia.org/wiki/File:Montreal,_Quebec_skyline.jpg",
+    "license": "CC BY 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0",
+    "position": "46% 50%"
+  },
+  "nashville": {
+    "title": "Nashville from Cumberland River September 2026 005",
+    "author": "King of Hearts",
+    "source": "https://commons.wikimedia.org/wiki/File:Nashville_from_Cumberland_River_September_2026_005.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "58% 26%"
+  },
+  "new-orleans": {
+    "title": "Jackson Square, New Orleans; September 2019",
+    "author": "Bernard Spragg. NZ",
+    "source": "https://commons.wikimedia.org/wiki/File:Jackson_Square,_New_Orleans;_September_2019.jpg",
+    "license": "CC0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "position": "43% 2%"
+  },
+  "new-york": {
+    "title": "View of Empire State Building from Rockefeller Center New York City dllu (cropped)",
+    "author": "Dllu",
+    "source": "https://commons.wikimedia.org/wiki/File:View_of_Empire_State_Building_from_Rockefeller_Center_New_York_City_dllu_(cropped).jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "39% 0%"
+  },
+  "online": {
+    "title": "Coworking space S2M Utrecht, the Netherlands",
+    "author": "21st Innovator",
+    "source": "https://commons.wikimedia.org/wiki/File:Coworking_space_S2M_Utrecht,_the_Netherlands.jpg",
+    "license": "CC0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "position": "62% 12%"
+  },
+  "orlando": {
+    "title": "Lake-eola-park-orlando-florida",
+    "author": "OrlandoThings.com",
+    "source": "https://commons.wikimedia.org/wiki/File:Lake-eola-park-orlando-florida.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "67% 38%"
+  },
+  "pasadena": {
+    "title": "Pasadena City Hall David Wakely (cropped)",
+    "author": "David Wakely",
+    "source": "https://commons.wikimedia.org/wiki/File:Pasadena_City_Hall_David_Wakely_(cropped).jpg",
+    "license": "CC BY-SA 2.5",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/2.5",
+    "position": "50% 0%"
+  },
+  "portland": {
+    "title": "Portland Oregon Aerial, June 2025",
+    "author": "Spicypepper999",
+    "source": "https://commons.wikimedia.org/wiki/File:Portland_Oregon_Aerial,_June_2025.jpg",
+    "license": "CC0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "position": "50% 58%"
+  },
+  "raleigh": {
+    "title": "Raleigh Skyline",
+    "author": "Abhiram Juvvadi",
+    "source": "https://commons.wikimedia.org/wiki/File:Raleigh_Skyline.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "58% 34%"
+  },
+  "redmond": {
+    "title": "2025-10-22, Marymoor Park (Redmond, Washington), 100019",
+    "author": "Steven Pavlov",
+    "source": "https://commons.wikimedia.org/wiki/File:2025-10-22,_Marymoor_Park_(Redmond,_Washington),_100019.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "53% 64%"
+  },
+  "redwood-city": {
+    "title": "Courthouse Square, Redwood City east side",
+    "author": "BrokenSphere",
+    "source": "https://commons.wikimedia.org/wiki/File:Courthouse_Square,_Redwood_City_east_side.JPG",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "position": "32% 48%"
+  },
+  "san-diego": {
+    "title": "San Diego Reflecting Pond",
+    "author": "Rufustelestrat",
+    "source": "https://commons.wikimedia.org/wiki/File:San_Diego_Reflecting_Pond.jpg",
+    "license": "CC BY 2.5",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.5",
+    "position": "57% 45%"
+  },
+  "san-francisco": {
+    "title": "Golden Gate Bridge as seen from Battery East",
+    "author": "© Frank Schulenburg",
+    "source": "https://commons.wikimedia.org/wiki/File:Golden_Gate_Bridge_as_seen_from_Battery_East.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "41% 0%"
+  },
+  "san-jose": {
+    "title": "San Jose California Skyline",
+    "author": "Michael from San Jose, California, USA",
+    "source": "https://commons.wikimedia.org/wiki/File:San_Jose_California_Skyline.jpg",
+    "license": "CC BY 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0",
+    "position": "57% 72%"
+  },
+  "santa-clara": {
+    "title": "Levi's Stadium in February 2016 prior to Super Bowl 50 (24398261729)",
+    "author": "U.S. Customs and Border Protection",
+    "source": "https://commons.wikimedia.org/wiki/File:Levi%27s_Stadium_in_February_2016_prior_to_Super_Bowl_50_(24398261729).jpg",
+    "license": "Public domain",
+    "licenseUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+    "position": "54% 40%"
+  },
+  "scottsdale": {
+    "title": "McDowell Mountains At Dusk Time With Cactus In Foreground",
+    "author": "Ray Redstone",
+    "source": "https://commons.wikimedia.org/wiki/File:McDowell_Mountains_At_Dusk_Time_With_Cactus_In_Foreground.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "68% 0%"
+  },
+  "seattle": {
+    "title": "Space Needle and Seattle skyline from Kerry Park with waxing gibbous moon, 27 June 2026",
+    "author": "Guywelch2000",
+    "source": "https://commons.wikimedia.org/wiki/File:Space_Needle_and_Seattle_skyline_from_Kerry_Park_with_waxing_gibbous_moon,_27_June_2026.jpg",
+    "license": "CC BY 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0",
+    "position": "50% 5%"
+  },
+  "toronto": {
+    "title": "Toronto Skyline from Snake Island, September 11 2026 (01)",
+    "author": "Dillan Payne",
+    "source": "https://commons.wikimedia.org/wiki/File:Toronto_Skyline_from_Snake_Island,_September_11_2026_(01).jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "position": "22% 40%"
+  },
+  "vancouver": {
+    "title": "Skyline of Vancouver, Canada",
+    "author": "Quintin Soloviev",
+    "source": "https://commons.wikimedia.org/wiki/File:Skyline_of_Vancouver,_Canada.jpg",
+    "license": "CC BY 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0",
+    "position": "38% 40%"
+  },
+  "washington": {
+    "title": "Washington Monument and Reflecting Pool viewed from Lincoln Memorial",
+    "author": "APK",
+    "source": "https://commons.wikimedia.org/wiki/File:Washington_Monument_and_Reflecting_Pool_viewed_from_Lincoln_Memorial.jpg",
+    "license": "CC BY 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0",
+    "position": "50% 0%"
+  }
+}

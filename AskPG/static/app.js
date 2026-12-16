@@ -358,7 +358,7 @@
   ];
 
   /* ==================== STATE ==================== */
-  let selectedCity = "San Francisco";
+  let selectedCity = loadStoredCity() || "All Cities";
   let activeFilter = "all"; // Quick topic pill: "all" | "music" | "tech"
   let serverTimezone = "";
   let eventSearchEnabled = false;
@@ -509,11 +509,12 @@
   }
 
   /* ==================== VIEW SWITCHING ==================== */
-  function switchView(viewName) {
+  function switchView(viewName, detailCity) {
     Object.entries(views).forEach(([key, el]) => {
       if (el) el.classList.toggle("is-active", key === viewName);
     });
     const activeTabKey = viewName === "detail" ? "discover" : viewName;
+    if (activeTabKey === "discover") showCityPhoto(detailCity || selectedCity);
     navTabs.forEach((tab) => {
       tab.classList.toggle("is-active", tab.dataset.view === activeTabKey);
     });
@@ -556,6 +557,82 @@
   });
 
   /* ==================== CITY SELECTION STATE & CONTROLS ==================== */
+  const backdrop = document.getElementById("city-backdrop");
+  const photoInfo = document.getElementById("photo-info");
+  const photoSource = document.getElementById("photo-source");
+  const photos = fetch("static/cities/photos.json")
+    .then((response) => response.ok ? response.json() : null)
+    .catch(() => null);
+  let photoRequest = 0;
+
+  function cityPhotoKey(city) {
+    const slug = city.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    switch (slug) {
+      case "online-virtual": return "online";
+      case "bengaluru": return "bangalore";
+      case "new-york-city":
+      case "nyc": return "new-york";
+      case "sf": return "san-francisco";
+      case "washington-d-c":
+      case "washington-dc": return "washington";
+      default: return slug;
+    }
+  }
+
+  async function showCityPhoto(city) {
+    const request = ++photoRequest;
+    const catalog = await photos;
+    if (!catalog || request !== photoRequest) return;
+
+    // Only request known local assets, even for free-text locations and URL hashes.
+    const key = cityPhotoKey(city);
+    for (const id of new Set([key, "default"])) {
+      if (!Object.hasOwn(catalog, id)) continue;
+      if (backdrop.lastElementChild?.dataset.photo === id) return;
+      const photo = catalog[id];
+      const image = new Image();
+      image.alt = "";
+      image.style.objectPosition = photo.position || "50% 50%";
+      image.src = `static/cities/${id}.webp`;
+      try {
+        await image.decode();
+      } catch {
+        if (request !== photoRequest) return;
+        continue;
+      }
+      // A slow download must never overwrite a more recent selection.
+      if (request !== photoRequest) return;
+      const scene = document.createElement("div");
+      scene.dataset.photo = id;
+      scene.style.setProperty("--scene-image", `url("${image.src}")`);
+      scene.append(image);
+      const previous = backdrop.lastElementChild;
+      backdrop.append(scene);
+      if (previous) {
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          previous.remove();
+        } else {
+          const fade = scene.animate([{ opacity: 0 }, { opacity: 1 }], {
+            duration: 450, easing: "ease-out",
+          });
+          fade.finished.then(() => previous.remove());
+        }
+      }
+      photoSource.textContent = photo.title;
+      photoSource.href = photo.source;
+      document.getElementById("photo-author").textContent = photo.author;
+      const license = document.getElementById("photo-license");
+      license.textContent = photo.license;
+      license.href = photo.licenseUrl;
+      photoInfo.hidden = false;
+      return;
+    }
+    // The CSS background also works offline if both images are missing.
+    backdrop.replaceChildren();
+    photoInfo.hidden = true;
+  }
+
   let cityCatalog = [
     { name: "All Cities", count: EVENTS.length, isAll: true },
     { name: "San Francisco", count: EVENTS.filter((e) => e.city === "San Francisco").length },
@@ -595,6 +672,7 @@
 
   function updateCityHeaderCopy() {
     currentCityLabel.textContent = selectedCity;
+    showCityPhoto(selectedCity);
     if (selectedCity === "All Cities") {
       heroEyebrow.textContent = "Exploring events across";
     } else if (selectedCity === "Online / Virtual") {
@@ -2289,7 +2367,7 @@
     if (pushHash) {
       window.location.hash = `${type}/${encodeURIComponent(value)}`;
     }
-    switchView("detail");
+    switchView("detail", type === "city" ? value : selectedCity);
 
     const filterSummary = buildActiveFilterSummary();
     const payload = buildActiveSearchPayload({
@@ -2436,11 +2514,7 @@
             satIso = toIsoDate(upcomingSat);
           }
         }
-        const savedCity = loadStoredCity();
-        selectedCity = savedCity || "All Cities";
-        activeFilter = "all";
         populateCityMenu(opts.region_counts || opts.regions || [], opts.total_upcoming);
-        updateCityHeaderCopy();
         syncQuickPillStates();
         renderDiscoverTimeline();
         if (window.location.hash) handleHashRoute();
