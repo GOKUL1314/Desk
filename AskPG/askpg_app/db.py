@@ -7,6 +7,8 @@ import decimal
 import re
 import uuid
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from typing import Any
 
 import pg8000.dbapi
@@ -32,6 +34,40 @@ def _open_connection(settings: Settings) -> pg8000.dbapi.Connection:
     )
     conn.autocommit = False
     return conn
+
+
+@contextmanager
+def readonly_cursor(settings: Settings) -> Iterator[pg8000.dbapi.Cursor]:
+    """Run related reads on one connection with the app's statement timeout."""
+    conn = _open_connection(settings)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SET TRANSACTION READ ONLY")
+        cursor.execute(f"SET LOCAL statement_timeout = {int(settings.sql_statement_timeout_ms)}")
+        yield cursor
+    finally:
+        with suppress(Exception):
+            conn.rollback()
+        with suppress(Exception):
+            conn.close()
+
+
+@contextmanager
+def write_cursor(settings: Settings) -> Iterator[pg8000.dbapi.Cursor]:
+    """Run an explicit parameterized write transaction for internal enrichment tasks."""
+    conn = _open_connection(settings)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(f"SET LOCAL statement_timeout = {int(settings.sql_statement_timeout_ms)}")
+        yield cursor
+        conn.commit()
+    except Exception:
+        with suppress(Exception):
+            conn.rollback()
+        raise
+    finally:
+        with suppress(Exception):
+            conn.close()
 
 
 def _sanitize_and_validate_sql(sql: str) -> tuple[bool, str, str]:
@@ -190,48 +226,33 @@ def introspect_schema(settings: Settings) -> tuple[str, int]:
 
     Returns (formatted_schema_summary, table_count).
     """
-    conn = None
     try:
-        conn = _open_connection(settings)
-        cursor = conn.cursor()
-        cursor.execute("SET TRANSACTION READ ONLY")
-        cursor.execute(f"SET LOCAL statement_timeout = {int(settings.sql_statement_timeout_ms)}")
+        with readonly_cursor(settings) as cursor:
+            cursor.execute(
+                """
+                SELECT table_schema, table_name, table_type
+                FROM information_schema.tables
+                WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                  AND table_type IN ('BASE TABLE', 'VIEW')
+                ORDER BY table_schema, table_name
+                """
+            )
+            tables = cursor.fetchall()
 
-        cursor.execute(
-            """
-            SELECT table_schema, table_name, table_type
-            FROM information_schema.tables
-            WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-              AND table_type IN ('BASE TABLE', 'VIEW')
-            ORDER BY table_schema, table_name
-            """
-        )
-        tables = cursor.fetchall()
-
-        cursor.execute(
-            """
-            SELECT table_schema, table_name, column_name, data_type, udt_name, is_nullable
-            FROM information_schema.columns
-            WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-            ORDER BY table_schema, table_name, ordinal_position
-            """
-        )
-        columns = cursor.fetchall()
+            cursor.execute(
+                """
+                SELECT table_schema, table_name, column_name, data_type, udt_name, is_nullable
+                FROM information_schema.columns
+                WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                ORDER BY table_schema, table_name, ordinal_position
+                """
+            )
+            columns = cursor.fetchall()
     except (pg8000.dbapi.Error, OSError) as exc:
         raise RuntimeError(
             f"Failed to introspect PostgreSQL schema at "
             f"{settings.pg_host}:{settings.pg_port}/{settings.pg_database}: {exc}"
         ) from exc
-    finally:
-        if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-            try:
-                conn.close()
-            except Exception:
-                pass
 
     if not tables:
         return "No user tables or views found in the database.", 0
@@ -265,53 +286,39 @@ def execute_readonly_sql(settings: Settings, sql: str) -> dict[str, Any]:
 
     print(f"[SQL] {cleaned_sql}", flush=True)
 
-    conn = None
     try:
-        conn = _open_connection(settings)
-        cursor = conn.cursor()
-        cursor.execute("SET TRANSACTION READ ONLY")
-        cursor.execute(f"SET LOCAL statement_timeout = {int(settings.sql_statement_timeout_ms)}")
-        cursor.execute(cleaned_sql)
+        with readonly_cursor(settings) as cursor:
+            cursor.execute(cleaned_sql)
 
-        if not cursor.description:
+            if not cursor.description:
+                return {
+                    "ok": True,
+                    "columns": [],
+                    "rows": [],
+                    "row_count": 0,
+                    "truncated": False,
+                }
+
+            raw_columns = [str(desc[0]) for desc in cursor.description]
+            columns = _dedupe_columns(raw_columns)
+
+            raw_rows = cursor.fetchmany(settings.max_sql_rows + 1)
+            truncated = len(raw_rows) > settings.max_sql_rows
+            capped_rows = raw_rows[: settings.max_sql_rows]
+
+            serialized_rows = [
+                {col: _serialize_value(val) for col, val in zip(columns, row)}
+                for row in capped_rows
+            ]
+
             return {
                 "ok": True,
-                "columns": [],
-                "rows": [],
-                "row_count": 0,
-                "truncated": False,
+                "columns": columns,
+                "rows": serialized_rows,
+                "row_count": len(serialized_rows),
+                "truncated": truncated,
             }
-
-        raw_columns = [str(desc[0]) for desc in cursor.description]
-        columns = _dedupe_columns(raw_columns)
-
-        raw_rows = cursor.fetchmany(settings.max_sql_rows + 1)
-        truncated = len(raw_rows) > settings.max_sql_rows
-        capped_rows = raw_rows[: settings.max_sql_rows]
-
-        serialized_rows = [
-            {col: _serialize_value(val) for col, val in zip(columns, row)}
-            for row in capped_rows
-        ]
-
-        return {
-            "ok": True,
-            "columns": columns,
-            "rows": serialized_rows,
-            "row_count": len(serialized_rows),
-            "truncated": truncated,
-        }
     except (pg8000.dbapi.Error, OSError) as exc:
         error_msg = str(exc)
         print(f"[SQL ERROR] {error_msg}", flush=True)
         return {"ok": False, "error": f"Database query failed: {error_msg}"}
-    finally:
-        if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-            try:
-                conn.close()
-            except Exception:
-                pass

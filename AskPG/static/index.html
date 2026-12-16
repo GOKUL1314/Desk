@@ -3,36 +3,499 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Database Q&amp;A</title>
-  <link rel="stylesheet" href="static/styles.css?v=2" />
+  <title>AskPG — Discover &amp; Database Q&amp;A</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="static/styles.css" />
 </head>
 <body>
-  <div class="chat-shell">
-    <main id="chat-feed" class="chat-feed" aria-live="polite"></main>
+  <div class="app-shell">
+    <!-- Top Navigation Bar -->
+    <header class="top-nav">
+      <div class="top-nav-inner">
+        <button id="brand-home" class="brand" type="button" aria-label="AskPG Home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="28" height="28">
+              <defs>
+                <linearGradient id="askpg-grad-a" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#7c5cff" />
+                  <stop offset="100%" stop-color="#4f32e8" />
+                </linearGradient>
+                <linearGradient id="askpg-grad-b" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stop-color="#a78bfa" />
+                  <stop offset="100%" stop-color="#6246ea" />
+                </linearGradient>
+              </defs>
+              <path d="M16 3L3 28h7.2l5.8-11.8L16 3z" fill="url(#askpg-grad-b)" />
+              <path d="M16 3l13 25h-7.2L16 16.2V3z" fill="url(#askpg-grad-a)" />
+              <path d="M11.6 22.5h8.8L16 14.2l-4.4 8.3z" fill="#ffffff" opacity="0.92" />
+            </svg>
+          </span>
+          <span class="brand-name">AskPG</span>
+        </button>
 
-    <form id="chat-form" class="chat-input-bar" autocomplete="off">
-      <div class="input-box">
-        <textarea
-          id="chat-input"
-          rows="1"
-          placeholder="Ask a question about your database..."
-          aria-label="Message input"
-          autofocus
-        ></textarea>
-        <button id="send-button" type="submit" aria-label="Send message" disabled>
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path
-              fill="currentColor"
-              d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"
-            />
+        <nav class="nav-tabs" aria-label="Primary">
+          <button class="nav-tab is-active" data-view="discover" type="button">Discover</button>
+          <button class="nav-tab" data-view="chat" type="button">
+            <span class="nav-sparkle" aria-hidden="true">✦</span> Ask AI
+          </button>
+          <button class="nav-tab" data-view="saved" type="button">
+            Saved <span id="saved-count-badge" class="nav-badge" hidden>0</span>
+          </button>
+        </nav>
+
+        <div class="nav-actions">
+          <button
+            id="nav-saved-shortcut"
+            class="icon-btn mobile-only"
+            type="button"
+            aria-label="Saved events"
+            title="Saved events"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+            </svg>
+          </button>
+          <button
+            id="notif-btn"
+            class="icon-btn desktop-only"
+            type="button"
+            aria-label="Notifications"
+            title="Price alerts"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+            <span class="notif-dot" aria-hidden="true"></span>
+          </button>
+          <div class="user-avatar" title="Your Profile" aria-label="User profile">
+            <span>G</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- VIEW 1: DISCOVER (Desktop & Mobile Hero + Timeline) -->
+    <section id="view-discover" class="view-section is-active" aria-label="Discover events">
+      <div class="hero-banner">
+        <div class="hero-bg-art" aria-hidden="true">
+          <!-- Pastel San Francisco / Coastal Skyline SVG Illustration -->
+          <svg viewBox="0 0 640 280" preserveAspectRatio="xMaxYMax slice" class="hero-svg">
+            <defs>
+              <linearGradient id="sky-wash" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#f3ecff" stop-opacity="0" />
+                <stop offset="55%" stop-color="#e9d8ff" stop-opacity="0.7" />
+                <stop offset="100%" stop-color="#ffe5d9" stop-opacity="0.85" />
+              </linearGradient>
+              <linearGradient id="hill-far" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#cbb7f6" />
+                <stop offset="100%" stop-color="#dfd5fb" />
+              </linearGradient>
+              <linearGradient id="hill-mid" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#a88de8" />
+                <stop offset="100%" stop-color="#cbbef6" />
+              </linearGradient>
+              <linearGradient id="water-wash" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#d7defc" />
+                <stop offset="100%" stop-color="#c3d4f8" />
+              </linearGradient>
+            </defs>
+            <rect width="640" height="280" fill="url(#sky-wash)" />
+            <!-- Soft clouds -->
+            <ellipse cx="470" cy="52" rx="110" ry="26" fill="#ffffff" opacity="0.55" />
+            <ellipse cx="260" cy="70" rx="90" ry="20" fill="#ffffff" opacity="0.45" />
+            <!-- Distant hills -->
+            <path d="M120 195 Q210 115 310 155 T500 140 T640 165 L640 280 L120 280 Z" fill="url(#hill-far)" opacity="0.75" />
+            <path d="M90 210 Q180 145 275 180 T460 170 T640 195 L640 280 L90 280 Z" fill="url(#hill-mid)" opacity="0.55" />
+            <!-- Bay water -->
+            <path d="M180 205 L640 205 L640 280 L180 280 Z" fill="url(#water-wash)" opacity="0.75" />
+            <!-- Golden Gate Bridge -->
+            <g stroke="#e25d3b" fill="none" stroke-linecap="round">
+              <path d="M235 170 Q315 110 395 162 Q475 205 555 152" stroke-width="2.4" opacity="0.9" />
+              <line x1="210" y1="184" x2="575" y2="184" stroke-width="4" />
+              <!-- Left Tower -->
+              <path d="M312 68 L312 204 M326 68 L326 204" stroke-width="5.5" />
+              <line x1="312" y1="90" x2="326" y2="90" stroke-width="4" />
+              <line x1="312" y1="118" x2="326" y2="118" stroke-width="4" />
+              <line x1="312" y1="146" x2="326" y2="146" stroke-width="4" />
+              <!-- Right Tower -->
+              <path d="M462 114 L462 204 M472 114 L472 204" stroke-width="4" />
+              <line x1="462" y1="132" x2="472" y2="132" stroke-width="3" />
+              <line x1="462" y1="154" x2="472" y2="154" stroke-width="3" />
+              <!-- Vertical suspenders -->
+              <line x1="270" y1="150" x2="270" y2="184" stroke-width="1" opacity="0.65" />
+              <line x1="292" y1="130" x2="292" y2="184" stroke-width="1" opacity="0.65" />
+              <line x1="348" y1="132" x2="348" y2="184" stroke-width="1" opacity="0.65" />
+              <line x1="372" y1="148" x2="372" y2="184" stroke-width="1" opacity="0.65" />
+              <line x1="400" y1="165" x2="400" y2="184" stroke-width="1" opacity="0.65" />
+              <line x1="430" y1="168" x2="430" y2="184" stroke-width="1" opacity="0.65" />
+            </g>
+            <!-- Tiny sailboats -->
+            <polygon points="358,218 364,205 367,218" fill="#ffffff" opacity="0.9" />
+            <polygon points="416,226 420,217 423,226" fill="#ffffff" opacity="0.85" />
+            <!-- Painted Ladies pastel houses on the right -->
+            <g transform="translate(470, 146)">
+              <rect x="0" y="34" width="32" height="58" rx="2" fill="#e9e2fb" stroke="#c4b5fd" stroke-width="1" />
+              <polygon points="-2,34 16,14 34,34" fill="#a78bfa" />
+              <rect x="6" y="42" width="7" height="10" rx="1" fill="#ffffff" />
+              <rect x="19" y="42" width="7" height="10" rx="1" fill="#ffffff" />
+
+              <rect x="34" y="26" width="36" height="66" rx="2" fill="#fde68a" stroke="#f59e0b" stroke-width="0.8" />
+              <polygon points="32,26 52,6 72,26" fill="#f59e0b" opacity="0.7" />
+              <rect x="41" y="36" width="8" height="11" rx="1" fill="#ffffff" />
+              <rect x="55" y="36" width="8" height="11" rx="1" fill="#ffffff" />
+
+              <rect x="72" y="20" width="38" height="72" rx="2" fill="#fbcfe8" stroke="#f472b6" stroke-width="0.8" />
+              <polygon points="70,20 91,0 112,20" fill="#e879f9" opacity="0.65" />
+              <rect x="80" y="32" width="8" height="12" rx="1" fill="#ffffff" />
+              <rect x="94" y="32" width="8" height="12" rx="1" fill="#ffffff" />
+
+              <rect x="112" y="28" width="40" height="64" rx="2" fill="#bbf7d0" stroke="#4ade80" stroke-width="0.8" />
+              <polygon points="110,28 132,8 154,28" fill="#34d399" opacity="0.7" />
+              <rect x="120" y="38" width="8" height="11" rx="1" fill="#ffffff" />
+              <rect x="136" y="38" width="8" height="11" rx="1" fill="#ffffff" />
+            </g>
+            <!-- Soft white mist fade at bottom -->
+            <linearGradient id="bottom-fade" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="1" />
+            </linearGradient>
+            <rect x="0" y="210" width="640" height="70" fill="url(#bottom-fade)" />
+          </svg>
+        </div>
+
+        <div class="hero-content">
+          <p id="hero-eyebrow" class="hero-eyebrow">Your weekend in</p>
+          <div class="city-picker-wrap">
+            <button id="city-picker-btn" class="city-picker-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+              <span class="city-pin-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                  <circle cx="12" cy="10" r="3" />
+                </svg>
+              </span>
+              <span id="current-city-label">San Francisco</span>
+              <span class="city-chevron-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </span>
+            </button>
+            <div id="city-menu" class="city-menu" role="dialog" aria-label="Choose city or location" hidden>
+              <div class="city-search-box">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input
+                  id="city-search-input"
+                  type="text"
+                  placeholder="Search city or neighborhood..."
+                  autocomplete="off"
+                  aria-label="Search city or neighborhood"
+                />
+                <button id="city-search-clear" class="city-search-clear" type="button" aria-label="Clear search" hidden>×</button>
+              </div>
+
+              <div class="city-quick-actions">
+                <button id="detect-location-btn" class="city-quick-btn" type="button">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
+                  <span id="detect-location-label">Near me</span>
+                </button>
+                <button id="city-online-btn" class="city-quick-btn" type="button">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                  Online / Virtual
+                </button>
+              </div>
+
+              <p id="city-geo-status" class="city-geo-status" hidden></p>
+
+              <div id="city-recent-section" class="city-recent-section" hidden>
+                <span class="city-section-label">Recent</span>
+                <div id="city-recent-chips" class="city-recent-chips"></div>
+              </div>
+
+              <div class="city-list-section">
+                <span id="city-list-heading" class="city-section-label">Available locations</span>
+                <div id="city-options-list" class="city-options-list" role="listbox"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="filter-pills" role="group" aria-label="Quick filters">
+            <button class="filter-pill" data-filter="weekend" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="18" rx="3"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              This weekend
+            </button>
+            <button class="filter-pill" data-filter="music" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              Music
+            </button>
+            <button class="filter-pill" data-filter="tech" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              Tech
+            </button>
+            <button class="filter-pill" data-filter="free" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg>
+              Free
+            </button>
+            <button id="open-filters-btn" class="filter-pill filter-pill-trigger" type="button" aria-haspopup="dialog" aria-controls="filters-modal">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="8" cy="6" r="2" fill="#ffffff"/><circle cx="16" cy="12" r="2" fill="#ffffff"/><circle cx="11" cy="18" r="2" fill="#ffffff"/></svg>
+              Filters
+              <span id="filters-count-badge" class="filter-count-badge" hidden>0</span>
+            </button>
+          </div>
+          <div id="active-filters-bar" class="active-filters-bar" hidden></div>
+          <div id="region-clocks-bar" class="region-clocks-bar" hidden></div>
+        </div>
+      </div>
+
+      <!-- Discover Content -->
+      <main class="discover-main">
+        <!-- 1. Browse by Category -->
+        <section class="discover-block" aria-labelledby="browse-category-heading">
+          <div class="discover-block-head">
+            <div>
+              <h2 id="browse-category-heading" class="discover-block-title">Browse by Category</h2>
+              <p class="discover-block-sub">Pick a category to view all active events on the next page.</p>
+            </div>
+          </div>
+          <div id="category-grid" class="category-grid"></div>
+        </section>
+
+        <!-- 2. Active Timeline Events Section -->
+        <section class="discover-block discover-timeline-block" aria-labelledby="timeline-date-heading">
+          <div class="timeline-header-row">
+            <h2 id="timeline-date-heading" class="timeline-date-heading">Upcoming Events</h2>
+          </div>
+
+          <div id="discover-timeline" class="timeline-list"></div>
+          <div id="ended-summary-note" class="ended-summary-note" hidden></div>
+        </section>
+      </main>
+    </section>
+
+    <!-- VIEW 1B: DISCOVER DETAIL PAGE (Next Page for Category / Calendar / City) -->
+    <section id="view-discover-detail" class="view-section" aria-label="Filtered Events Page">
+      <div class="detail-hero">
+        <div class="detail-hero-inner">
+          <button id="detail-back-btn" class="detail-back-btn" type="button">
+            ← Back to Discover
+          </button>
+          <div class="detail-title-row">
+            <div id="detail-icon-badge" class="detail-icon-badge" aria-hidden="true"></div>
+            <div>
+              <span id="detail-kicker" class="detail-kicker">Category</span>
+              <h1 id="detail-heading" class="detail-heading">Events</h1>
+              <p id="detail-subtitle" class="detail-subtitle"></p>
+            </div>
+          </div>
+          <div id="detail-clocks-bar" class="region-clocks-bar" hidden></div>
+        </div>
+      </div>
+
+      <main class="subview-main">
+        <div id="detail-events-list" class="timeline-list"></div>
+        <div id="detail-ended-note" class="ended-summary-note" hidden></div>
+      </main>
+    </section>
+
+    <!-- VIEW 2: CONVERSATIONAL AI CHAT (Matches Image 1) -->
+    <section id="view-chat" class="view-section" aria-label="AskPG AI Chat">
+      <div class="chat-shell">
+        <div class="chat-toolbar">
+          <button id="chat-back-btn" class="chat-back-btn" type="button">
+            ← Back to Discover
+          </button>
+          <button id="new-chat-btn" class="new-chat-btn" type="button">
+            + New chat
+          </button>
+        </div>
+
+        <main id="chat-feed" class="chat-feed" aria-live="polite"></main>
+
+        <div class="chat-footer-wrap">
+          <div class="quick-followups" aria-label="Quick follow-ups">
+            <button class="followup-chip" data-prompt="Show events closer to me with the best ticket prices" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+              Closer to me
+            </button>
+            <button class="followup-chip" data-prompt="Show free events happening this weekend" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg>
+              Free events
+            </button>
+          </div>
+
+          <form id="chat-form" class="chat-input-bar" autocomplete="off">
+            <div class="input-box">
+              <button id="mic-button" class="mic-button" type="button" aria-label="Voice input" title="Voice input">
+                <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="23" />
+                  <line x1="8" y1="23" x2="16" y2="23" />
+                </svg>
+              </button>
+              <span class="input-divider" aria-hidden="true"></span>
+              <textarea
+                id="chat-input"
+                rows="1"
+                placeholder="Ask a follow-up..."
+                aria-label="Message input"
+              ></textarea>
+              <button id="send-button" type="submit" aria-label="Send message" disabled>
+                <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"
+                  />
+                </svg>
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: SAVED EVENTS -->
+    <section id="view-saved" class="view-section" aria-label="Saved events">
+      <main class="subview-main">
+        <div class="subview-header">
+          <div>
+            <h1>Saved events</h1>
+            <p class="subview-subtitle">Bookmarked events with live multi-site price comparisons.</p>
+          </div>
+        </div>
+        <div id="saved-list" class="timeline-list"></div>
+      </main>
+    </section>
+  </div>
+
+  <!-- Filters Modal (Date, Time, Interests, Price) -->
+  <div id="filters-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="filters-modal-title">
+    <div class="modal-card filters-modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">Event Availability &amp; Preferences</span>
+          <h2 id="filters-modal-title">Filters</h2>
+          <p class="modal-meta">Narrow by date range, time window, interests, or budget.</p>
+        </div>
+        <button id="filters-modal-close" class="icon-btn" type="button" aria-label="Close filters">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
           </svg>
         </button>
       </div>
-    </form>
+
+      <form id="filters-form" class="filters-form">
+        <!-- Date Selection -->
+        <div class="filter-section">
+          <div class="filter-section-head">
+            <label class="filter-label">Date selection</label>
+            <div class="preset-row" data-preset-group="date">
+              <button class="preset-chip" data-date-preset="any" type="button">Any date</button>
+            </div>
+          </div>
+          <div class="field-grid-2">
+            <label class="field-box">
+              <span>Start date</span>
+              <input id="filter-start-date" type="date" />
+            </label>
+            <label class="field-box">
+              <span>End date</span>
+              <input id="filter-end-date" type="date" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Time Selection -->
+        <div class="filter-section">
+          <div class="filter-section-head">
+            <label class="filter-label">Time selection</label>
+            <div class="preset-row" data-preset-group="time">
+              <button class="preset-chip" data-time-preset="any" type="button">Any time</button>
+              <button class="preset-chip" data-time-preset="morning" type="button">Morning</button>
+              <button class="preset-chip" data-time-preset="afternoon" type="button">Afternoon</button>
+              <button class="preset-chip" data-time-preset="evening" type="button">Evening</button>
+            </div>
+          </div>
+          <div class="field-grid-2">
+            <label class="field-box">
+              <span>Earliest time</span>
+              <input id="filter-earliest-time" type="time" />
+            </label>
+            <label class="field-box">
+              <span>Latest time</span>
+              <input id="filter-latest-time" type="time" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Interests & Price -->
+        <div class="filter-section">
+          <label class="filter-label" for="filter-interests">Interests / keywords</label>
+          <input
+            id="filter-interests"
+            class="text-field-input"
+            type="text"
+            placeholder="e.g. live music, AI, startups, pottery..."
+            maxlength="250"
+          />
+        </div>
+
+        <div class="filter-section">
+          <label class="filter-label">Price</label>
+          <div class="price-segment" role="group" aria-label="Price filter">
+            <button class="price-seg-btn is-selected" data-price="any" type="button">Any price</button>
+            <button class="price-seg-btn" data-price="free" type="button">Free only</button>
+            <button class="price-seg-btn" data-price="under40" type="button">Under $40</button>
+          </div>
+        </div>
+
+        <p id="filters-error" class="filters-error" hidden></p>
+
+        <div class="filters-modal-footer">
+          <button id="filters-clear-btn" class="btn-ghost" type="button">Clear all</button>
+          <div class="filters-footer-right">
+            <button id="filters-apply-btn" class="btn-secondary" type="submit">Apply filters</button>
+            <button id="filters-ai-search-btn" class="btn-primary" type="button">✦ Search live DB</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Compare Tickets Cross-Site Price Modal -->
+  <div id="compare-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="compare-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">Cross-site price comparison</span>
+          <h2 id="compare-modal-title">Compare tickets</h2>
+          <p id="compare-modal-meta" class="modal-meta"></p>
+        </div>
+        <button id="compare-modal-close" class="icon-btn" type="button" aria-label="Close modal">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="compare-savings-banner" class="modal-savings-banner"></div>
+      <div id="compare-offers-list" class="compare-offers-list"></div>
+      <p class="modal-footnote">All prices shown include estimated platform &amp; service fees.</p>
+    </div>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js"></script>
-  <script src="static/app.js?v=2"></script>
+  <script src="static/app.js"></script>
 </body>
 </html>

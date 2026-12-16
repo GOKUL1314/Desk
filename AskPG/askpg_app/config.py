@@ -24,6 +24,7 @@ class Settings:
     pg_password: str
     max_sql_rows: int = 50
     sql_statement_timeout_ms: int = 5000
+    event_timezone: str = "America/Los_Angeles"
 
 
 def _require_env(name: str) -> str:
@@ -66,4 +67,5 @@ def load_settings() -> Settings:
         pg_password=os.getenv("PGPASSWORD", ""),
         max_sql_rows=max_sql_rows,
         sql_statement_timeout_ms=timeout_ms,
+        event_timezone=os.getenv("EVENT_TIMEZONE", "").strip() or "America/Los_Angeles",
     )
