@@ -8,7 +8,7 @@
     saved: document.getElementById("view-saved"),
   };
 
-  const brandHomeBtn = document.getElementById("brand-home");
+  const brandHomeLink = document.getElementById("brand-home");
   const navSavedShortcut = document.getElementById("nav-saved-shortcut");
   const savedCountBadge = document.getElementById("saved-count-badge");
 
@@ -65,12 +65,18 @@
 
   const chatBackBtn = document.getElementById("chat-back-btn");
   const newChatBtn = document.getElementById("new-chat-btn");
+  const resumeChatBtn = document.getElementById("resume-chat-btn");
+  const historyPanel = document.getElementById("chat-history");
+  const historyList = document.getElementById("history-list");
+  const historyItem = document.getElementById("history-item");
+  const historyEmpty = document.getElementById("history-empty");
+  const historyStorage = document.getElementById("history-storage");
   const chatFeed = document.getElementById("chat-feed");
   const chatForm = document.getElementById("chat-form");
   const chatInput = document.getElementById("chat-input");
   const sendButton = document.getElementById("send-button");
   const micButton = document.getElementById("mic-button");
-  const followupChips = document.querySelectorAll(".followup-chip");
+  const followupChips = document.querySelectorAll(".followup-chip[data-prompt]");
 
   const compareModal = document.getElementById("compare-modal");
   const compareModalClose = document.getElementById("compare-modal-close");
@@ -446,9 +452,12 @@
   }
 
   let savedEventsMap = loadSavedStore();
-  let sessionId = createSessionId();
-  let isWaiting = false;
-  let chatInitialized = false;
+  const historyKey = "askpg_chat_history";
+  const historyLimit = 30;
+  const pendingReplies = new Map();
+  let temporaryHistory = false;
+  let recentChats = loadHistory();
+  let currentChat = { id: createSessionId(), messages: [] };
 
   function createSessionId() {
     return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -510,6 +519,7 @@
 
   /* ==================== VIEW SWITCHING ==================== */
   function switchView(viewName, detailCity) {
+    closeHistory();
     Object.entries(views).forEach(([key, el]) => {
       if (el) el.classList.toggle("is-active", key === viewName);
     });
@@ -519,9 +529,8 @@
       tab.classList.toggle("is-active", tab.dataset.view === activeTabKey);
     });
 
-    if (viewName === "chat" && !chatInitialized) {
-      renderInitialChatDemo();
-      chatInitialized = true;
+    if (viewName === "discover" && !discoverTimeline.firstElementChild) {
+      renderDiscoverTimeline();
     }
     if (viewName === "saved") {
       renderSavedView();
@@ -529,8 +538,8 @@
     if (viewName === "chat") {
       chatInput.focus();
     }
-    if (viewName === "discover" && window.location.hash) {
-      history.replaceState(null, "", window.location.pathname);
+    if (viewName !== "detail" && window.location.hash) {
+      history.replaceState(null, "", window.location.pathname + window.location.search);
     }
     window.scrollTo({ top: 0, behavior: "instant" });
   }
@@ -539,7 +548,18 @@
     tab.addEventListener("click", () => switchView(tab.dataset.view));
   });
 
-  brandHomeBtn.addEventListener("click", () => switchView("discover"));
+  function showHome() {
+    // Keep the conversation and draft available while showing centered search.
+    chatFeed.hidden = true;
+    switchView("chat");
+    updateSendState();
+  }
+
+  brandHomeLink.addEventListener("click", (event) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    showHome();
+  });
   if (navSavedShortcut) {
     navSavedShortcut.addEventListener("click", () => switchView("saved"));
   }
@@ -558,7 +578,7 @@
 
   /* ==================== CITY SELECTION STATE & CONTROLS ==================== */
   const backdrop = document.getElementById("city-backdrop");
-  const photoInfo = document.getElementById("photo-info");
+  const photoCredit = document.getElementById("photo-credit");
   const photoSource = document.getElementById("photo-source");
   const photos = fetch("static/cities/photos.json")
     .then((response) => response.ok ? response.json() : null)
@@ -631,12 +651,12 @@
       const license = document.getElementById("photo-license");
       license.textContent = photo.license;
       license.href = photo.licenseUrl;
-      photoInfo.hidden = false;
+      photoCredit.hidden = false;
       return;
     }
     // The CSS background also works offline if both images are missing.
     backdrop.replaceChildren();
-    photoInfo.hidden = true;
+    photoCredit.hidden = true;
   }
 
   let cityCatalog = [
@@ -688,7 +708,7 @@
 
   function updateCityHeaderCopy() {
     currentCityLabel.textContent = selectedCity;
-    showCityPhoto(selectedCity);
+    if (views.discover.classList.contains("is-active")) showCityPhoto(selectedCity);
     if (selectedCity === "All Cities") {
       heroEyebrow.textContent = "Exploring events across";
     } else if (selectedCity === "Online") {
@@ -1378,13 +1398,17 @@
         }
       : null;
 
-    chatInitialized = true;
-    chatFeed.innerHTML = "";
-    switchView("chat");
+    startNewChat();
     sendMessage(prompt, eventSearchPayload);
   });
 
   /* ==================== EVENT CARD BUILDER (DISCOVER) ==================== */
+  // Event fields can also come from a reopened conversation in browser storage.
+  function escapeHtml(value) {
+    return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+  }
+
   function getRegistrationStatusBadge(rawStatus, isFree) {
     const text = String(rawStatus || "").trim() || (isFree ? "Free" : "Open");
     const low = text.toLowerCase();
@@ -1435,14 +1459,14 @@
       <div class="timeline-rail">
         <span class="timeline-dot" aria-hidden="true"></span>
         <div class="timeline-time-wrap">
-          <span class="timeline-time">${timeDisplay}</span>
+          <span class="timeline-time">${escapeHtml(timeDisplay)}</span>
           ${tzMarkup}
         </div>
       </div>
       <article class="event-row-card">
         <div class="event-thumb">${getArtMarkup(ev)}</div>
         <div class="event-info">
-          <button class="event-title-btn" type="button">${ev.title}</button>
+          <button class="event-title-btn" type="button">${escapeHtml(ev.title)}</button>
           <div class="event-meta-line reg-status-line">
             <span class="reg-status-dot ${regInfo.tone}" aria-hidden="true"></span>
             <span class="reg-status-label">Registration:</span>
@@ -1450,20 +1474,20 @@
           </div>
           <div class="event-meta-line">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-            <span>${ev.location}${selectedCity === "All Cities" && ev.city ? ` · ${ev.city}` : ""}</span>
+            <span>${escapeHtml(ev.location)}${selectedCity === "All Cities" && ev.city ? ` · ${escapeHtml(ev.city)}` : ""}</span>
           </div>
           ${statusMarkup}
         </div>
         ${attendeesHtml}
         <div class="event-price-col">
-          <span class="price-main ${hasMultiSite ? "is-best" : ""}">${priceDisplay}</span>
+          <span class="price-main ${hasMultiSite ? "is-best" : ""}">${escapeHtml(priceDisplay)}</span>
           ${
             hasMultiSite
               ? `<button class="compare-link-btn" type="button">Compare ${offers.length} sites ›</button>`
               : `<button class="compare-link-btn" type="button">Ask AI ›</button>`
           }
         </div>
-        <button class="bookmark-btn ${isSaved ? "is-saved" : ""}" data-save-id="${ev.id}" type="button" aria-label="${isSaved ? "Remove bookmark" : "Save event"}">
+        <button class="bookmark-btn ${isSaved ? "is-saved" : ""}" data-save-id="${escapeHtml(ev.id)}" type="button" aria-label="${isSaved ? "Remove bookmark" : "Save event"}">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
           </svg>
@@ -1797,16 +1821,17 @@
       item.innerHTML = `
         <div>
           <div class="offer-site">
-            ${offer.site}
+            ${escapeHtml(offer.site)}
             ${isBest ? '<span class="offer-best-badge">Best Price</span>' : ""}
           </div>
-          <div class="offer-sub">${offer.tier} · ${offer.status}</div>
+          <div class="offer-sub">${escapeHtml(offer.tier)} · ${escapeHtml(offer.status)}</div>
         </div>
         <div class="offer-right">
-          <span class="offer-price">${priceText}</span>
-          <a class="offer-book-link" href="${offer.url}" target="_blank" rel="noopener noreferrer">Book →</a>
+          <span class="offer-price">${escapeHtml(priceText)}</span>
+          <a class="offer-book-link" target="_blank" rel="noopener noreferrer">Book →</a>
         </div>
       `;
+      if (/^https?:\/\//i.test(offer.url)) item.querySelector("a").href = offer.url;
       compareOffersList.appendChild(item);
     });
 
@@ -1828,6 +1853,144 @@
     }
   });
 
+  /* ==================== HOME CHAT HISTORY ==================== */
+  function loadHistory() {
+    try {
+      const chats = JSON.parse(localStorage.getItem(historyKey) || "[]");
+      if (!Array.isArray(chats)) return [];
+      return chats.filter((chat) =>
+        typeof chat?.id === "string" && chat.id.length > 0 && chat.id.length <= 128 &&
+        Number.isFinite(new Date(chat.updatedAt).getTime()) &&
+        Array.isArray(chat.messages) && chat.messages[0]?.role === "user" &&
+        chat.messages.every((m) => (m?.role === "user" || m?.role === "bot") && typeof m.text === "string")
+      ).slice(0, historyLimit);
+    } catch (error) {
+      temporaryHistory = !(error instanceof SyntaxError);
+      return [];
+    }
+  }
+
+  function saveHistory() {
+    try {
+      localStorage.setItem(historyKey, JSON.stringify(recentChats));
+      temporaryHistory = false;
+    } catch {
+      // Keep chats usable in this tab if storage is blocked or full.
+      temporaryHistory = true;
+    }
+    if (historyPanel.matches(":popover-open")) renderHistory();
+  }
+
+  // A second tab may add or delete a chat. Keep in-flight requests tied to their original objects.
+  window.addEventListener("storage", (event) => {
+    if (temporaryHistory || (event.key !== historyKey && event.key !== null)) return;
+    const previous = new Map(recentChats.map((chat) => [chat.id, chat]));
+    recentChats = loadHistory().map((chat) => {
+      const existing = previous.get(chat.id);
+      return existing && (existing.updatedAt === chat.updatedAt || pendingReplies.has(chat.id))
+        ? existing : chat;
+    });
+    if (historyPanel.matches(":popover-open")) renderHistory();
+  });
+
+  function recordMessage(chat, role, text, isError = false, events = []) {
+    chat.messages.push({ role, text: String(text), isError, events });
+    chat.updatedAt = Date.now();
+    recentChats = [chat, ...recentChats.filter((item) => item.id !== chat.id)].slice(0, historyLimit);
+    saveHistory();
+    if (chat === currentChat) appendMessage(role, String(text), isError, events);
+  }
+
+  function closeHistory() {
+    if (historyPanel.matches(":popover-open")) historyPanel.hidePopover();
+  }
+
+  function renderHistory() {
+    historyList.replaceChildren();
+    historyEmpty.hidden = recentChats.length > 0;
+    historyStorage.textContent = temporaryHistory
+      ? "Storage unavailable. Chats stay in this tab."
+      : `Last ${historyLimit} chats saved in this browser`;
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    let lastDay;
+    for (const chat of recentChats) {
+      const date = new Date(chat.updatedAt);
+      const day = date.toDateString();
+      if (day !== lastDay) {
+        const heading = document.createElement("h3");
+        heading.textContent = day === today.toDateString() ? "Today"
+          : day === yesterday.toDateString() ? "Yesterday"
+          : date.toLocaleDateString(undefined, { dateStyle: "medium" });
+        historyList.appendChild(heading);
+        lastDay = day;
+      }
+
+      const row = historyItem.content.firstElementChild.cloneNode(true);
+      const title = chat.messages[0].text;
+      const open = row.querySelector(".history-open");
+      open.title = title;
+      if (chat === currentChat) open.setAttribute("aria-current", "true");
+      row.querySelector(".history-title").textContent = title;
+      const time = row.querySelector("time");
+      time.dateTime = date.toISOString();
+      time.textContent = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      open.addEventListener("click", () => openChat(chat));
+
+      const remove = row.querySelector(".history-delete");
+      remove.setAttribute("aria-label", `Delete chat “${title}”`);
+      remove.addEventListener("click", () => {
+        if (!window.confirm("Delete this chat from this browser?")) return;
+        recentChats = recentChats.filter((item) => item !== chat);
+        if (chat === currentChat) resetConversation();
+        saveHistory();
+        historyPanel.querySelector("button").focus();
+      });
+      historyList.appendChild(row);
+    }
+  }
+
+  historyPanel.addEventListener("beforetoggle", (event) => {
+    if (event.newState === "open") {
+      renderHistory();
+      historyList.scrollTop = 0;
+    }
+  });
+  document.getElementById("history-new-chat").addEventListener("click", startNewChat);
+
+  function resetConversation() {
+    currentChat = { id: createSessionId(), messages: [] };
+    chatFeed.replaceChildren();
+    chatInput.value = "";
+    resizeInput();
+    updateSendState();
+  }
+
+  function startNewChat() {
+    resetConversation();
+    showHome();
+  }
+
+  function openChat(chat) {
+    closeHistory();
+    if (chat !== currentChat) {
+      currentChat = chat;
+      chatFeed.replaceChildren();
+      chatInput.value = "";
+      for (const message of chat.messages) {
+        appendMessage(message.role, message.text, message.isError, message.events);
+      }
+      const typing = pendingReplies.get(chat.id);
+      if (typing) chatFeed.appendChild(typing);
+    }
+    chatFeed.hidden = false;
+    resizeInput();
+    updateSendState();
+    scrollToBottom();
+    chatInput.focus();
+  }
+
   /* ==================== CHAT VIEW & LIVE /api/chat ==================== */
   function scrollToBottom() {
     chatFeed.scrollTop = chatFeed.scrollHeight;
@@ -1839,7 +2002,7 @@
   }
 
   function updateSendState() {
-    sendButton.disabled = isWaiting || chatInput.value.trim().length === 0;
+    sendButton.disabled = (!chatFeed.hidden && pendingReplies.has(currentChat.id)) || !chatInput.value.trim();
   }
 
   function renderBotMarkdown(container, text) {
@@ -1867,7 +2030,7 @@
   }
 
   function formatCurrency(currency) {
-    if (!currency) return "$";
+    if (!currency || typeof currency !== "string") return "$";
     const map = { USD: "$", INR: "₹", EUR: "€", GBP: "£" };
     return map[currency.toUpperCase()] || `${currency} `;
   }
@@ -1885,7 +2048,7 @@
     const artKey = ART_KEYS[idx % ART_KEYS.length];
     const comparisons = Array.isArray(apiEv.comparisons) ? apiEv.comparisons : [];
     const primary = comparisons[0] || { offers: [], recommendation: "", has_winner: false };
-    const offers = (primary.offers || []).map((o) => {
+    const offers = (Array.isArray(primary.offers) ? primary.offers : []).filter(Boolean).map((o) => {
       const totalVal = o.total != null ? Number(o.total) : o.price != null ? Number(o.price) : null;
       return {
         site: o.site || "Seller",
@@ -1969,33 +2132,33 @@
       ev.offers && ev.offers.length > 1
         ? `<span class="best-site-pill"><span class="best-site-check">✓</span> Best of ${ev.offers.length} sites</span>`
         : ev.offers && ev.offers.length === 1
-        ? `<span class="best-site-pill"><span class="best-site-check">✓</span> ${ev.offers[0].site}</span>`
+        ? `<span class="best-site-pill"><span class="best-site-check">✓</span> ${escapeHtml(ev.offers[0].site)}</span>`
         : "";
 
     card.innerHTML = `
       <div class="chat-event-cover">${getArtMarkup(ev)}</div>
       <div class="chat-event-body">
         <div class="chat-event-top">
-          <h3 class="chat-event-title">${ev.title}</h3>
-          <button class="heart-btn ${isLiked ? "is-liked" : ""}" data-save-id="${ev.id}" type="button" aria-label="${isLiked ? "Remove from saved" : "Save event"}">
+          <h3 class="chat-event-title">${escapeHtml(ev.title)}</h3>
+          <button class="heart-btn ${isLiked ? "is-liked" : ""}" data-save-id="${escapeHtml(ev.id)}" type="button" aria-label="${isLiked ? "Remove from saved" : "Save event"}">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
             </svg>
           </button>
         </div>
         <div class="chat-event-meta">
-          <span>${ev.dateLabel}</span>
+          <span>${escapeHtml(ev.dateLabel)}</span>
           <span>
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-            ${ev.location}
+            ${escapeHtml(ev.location)}
           </span>
         </div>
         <div class="chat-event-divider"></div>
         <div class="chat-price-row">
-          <span class="chat-price-total">${priceDisplay}</span>
+          <span class="chat-price-total">${escapeHtml(priceDisplay)}</span>
           ${siteBadge}
         </div>
-        ${savingsText ? `<p class="chat-savings-text">${savingsText}</p>` : ""}
+        ${savingsText ? `<p class="chat-savings-text">${escapeHtml(savingsText)}</p>` : ""}
         ${
           ev.offers && ev.offers.length > 0
             ? `<button class="compare-cta-btn" type="button">Compare tickets →</button>`
@@ -2050,6 +2213,7 @@
           const cardsWrap = document.createElement("div");
           cardsWrap.className = "chat-events-stack";
           events.forEach((apiEv, idx) => {
+            if (!apiEv || typeof apiEv.name !== "string") return;
             cardsWrap.appendChild(buildChatEventCard(mapApiEventToCard(apiEv, idx)));
           });
           content.appendChild(cardsWrap);
@@ -2061,30 +2225,6 @@
     chatFeed.appendChild(row);
     scrollToBottom();
     return row;
-  }
-
-  function renderInitialChatDemo() {
-    const featured = EVENTS.find((e) => e.id === "sunset-sessions");
-    if (!featured) return;
-
-    appendMessage("user", "Any live music under $40 this Saturday?");
-
-    const row = document.createElement("div");
-    row.className = "message-row bot";
-
-    const content = document.createElement("div");
-    content.className = "bot-message";
-    content.innerHTML = `
-      <div class="bot-lead">
-        <span class="bot-sparkle-icon" aria-hidden="true">✦</span>
-        <div class="bot-markdown"><p>This fits your evening and your budget.</p></div>
-      </div>
-    `;
-    content.appendChild(buildChatEventCard(featured));
-
-    row.appendChild(content);
-    chatFeed.appendChild(row);
-    scrollToBottom();
   }
 
   function showTypingIndicator() {
@@ -2113,26 +2253,32 @@
 
   async function sendMessage(overrideText, eventSearch = null) {
     const message = (typeof overrideText === "string" ? overrideText : chatInput.value).trim();
-    if (!message || isWaiting) {
-      return;
-    }
+    if (!message) return;
 
-    isWaiting = true;
+    // A fresh home search starts its own thread. Resume and History continue an existing one.
+    closeHistory();
+    if (chatFeed.hidden && currentChat.messages.length) resetConversation();
+    const chat = currentChat;
+    if (pendingReplies.has(chat.id)) return;
+    chatFeed.hidden = false;
     chatInput.value = "";
     resizeInput();
+    recordMessage(chat, "user", message);
+    const typingRow = showTypingIndicator();
+    pendingReplies.set(chat.id, typingRow);
     updateSendState();
 
-    appendMessage("user", message);
-    const typingRow = showTypingIndicator();
-
     const bodyPayload = {
-      session_id: sessionId,
+      session_id: chat.id,
       message,
     };
     if (eventSearch) {
       bodyPayload.event_search = eventSearch;
     }
 
+    let reply;
+    let isError = false;
+    let events = [];
     try {
       const response = await fetch("api/chat", {
         method: "POST",
@@ -2141,35 +2287,29 @@
       });
 
       const data = await response.json().catch(() => ({}));
-      typingRow.remove();
-
-      if (!response.ok) {
-        const errorText = data.detail || `Request failed (${response.status}).`;
-        appendMessage("bot", errorText, true);
-        return;
+      if (response.ok) {
+        reply = data.reply || "No response received.";
+        events = data.events || [];
+      } else {
+        isError = true;
+        reply = data.detail || `Request failed (${response.status}).`;
       }
-
-      appendMessage("bot", data.reply || "No response received.", false, data.events || []);
     } catch {
-      typingRow.remove();
-      appendMessage(
-        "bot",
-        "Unable to reach the local server. Please check if it is running.",
-        true
-      );
-    } finally {
-      isWaiting = false;
+      isError = true;
+      reply = "Unable to reach the local server. Please check if it is running.";
+    }
+    typingRow.remove();
+    pendingReplies.delete(chat.id);
+    // The user can switch or delete threads while this request is in flight.
+    if (recentChats.includes(chat)) recordMessage(chat, "bot", reply, isError, events);
+    if (chat === currentChat) {
       updateSendState();
-      chatInput.focus();
+      if (!chatFeed.hidden && views.chat.classList.contains("is-active")) chatInput.focus();
     }
   }
 
-  newChatBtn.addEventListener("click", () => {
-    sessionId = createSessionId();
-    chatFeed.innerHTML = "";
-    chatInitialized = true;
-    chatInput.focus();
-  });
+  newChatBtn.addEventListener("click", startNewChat);
+  resumeChatBtn.addEventListener("click", () => openChat(currentChat));
 
   followupChips.forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -2537,7 +2677,8 @@
       }
     }
     syncQuickPillStates();
-    renderDiscoverTimeline();
+    // Refresh only if Discover was opened before the event options arrived.
+    if (discoverTimeline.firstElementChild) renderDiscoverTimeline();
     if (eventSearchEnabled && window.location.hash) handleHashRoute();
   });
 
@@ -2548,6 +2689,5 @@
   updateSavedBadge();
   updateActiveFilterChips();
   syncQuickPillStates();
-  renderDiscoverTimeline();
   updateSendState();
 })();

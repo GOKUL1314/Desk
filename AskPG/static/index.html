@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AskPG — Discover &amp; Database Q&amp;A</title>
+  <title>AskPG — Ask AI &amp; Discover Events</title>
+  <script src="static/theme.js"></script>
   <link rel="preload" href="static/cities/photos.json" as="fetch" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -11,28 +12,16 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="static/styles.css" />
+  <link rel="stylesheet" href="static/styles.css?v=glass-3" />
 </head>
 <body>
   <div class="app-shell">
     <div id="city-backdrop" aria-hidden="true"></div>
-    <button id="photo-info" type="button" popovertarget="photo-credit" aria-label="Background photo credits" title="Background photo credits" hidden>
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/>
-        <circle cx="12" cy="13" r="4"/>
-      </svg>
-    </button>
-    <aside id="photo-credit" popover aria-label="Background photo credits">
-      <a id="photo-source" target="_blank" rel="noopener noreferrer"></a>
-      <span id="photo-author"></span>
-      <a id="photo-license" target="_blank" rel="noopener noreferrer"></a>
-      <small>Wikimedia Commons · Converted to WebP and cropped to fit your screen.</small>
-    </aside>
 
     <!-- Top Navigation Bar -->
     <header class="top-nav">
-      <div class="top-nav-inner">
-        <button id="brand-home" class="brand" type="button" aria-label="AskPG Home">
+      <nav class="top-nav-inner" aria-label="Primary">
+        <a id="brand-home" class="brand" href="/" aria-label="AskPG Home">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 32 32" width="28" height="28">
               <defs>
@@ -51,19 +40,13 @@
             </svg>
           </span>
           <span class="brand-name">AskPG</span>
-        </button>
+        </a>
 
-        <nav class="nav-tabs" aria-label="Primary">
-          <button class="nav-tab is-active" data-view="discover" type="button">Discover</button>
-          <button class="nav-tab" data-view="chat" type="button">
-            <span class="nav-sparkle" aria-hidden="true">✦</span> Ask AI
-          </button>
+        <div class="nav-tabs">
+          <button class="nav-tab" data-view="discover" type="button">Discover</button>
           <button class="nav-tab" data-view="saved" type="button">
             Saved <span id="saved-count-badge" class="nav-badge" hidden>0</span>
           </button>
-        </nav>
-
-        <div class="nav-actions">
           <button
             id="nav-saved-shortcut"
             class="icon-btn mobile-only"
@@ -75,28 +58,21 @@
               <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
             </svg>
           </button>
-          <button
-            id="notif-btn"
-            class="icon-btn desktop-only"
-            type="button"
-            aria-label="Notifications"
-            title="Price alerts"
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch theme">
+            <svg class="theme-moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20.8 14.1A9 9 0 0 1 9.9 3.2a9 9 0 1 0 10.9 10.9Z" />
             </svg>
-            <span class="notif-dot" aria-hidden="true"></span>
+            <svg class="theme-sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
           </button>
-          <div class="user-avatar" title="Your Profile" aria-label="User profile">
-            <span>G</span>
-          </div>
         </div>
-      </div>
+      </nav>
     </header>
 
     <!-- VIEW 1: DISCOVER (Desktop & Mobile Hero + Timeline) -->
-    <section id="view-discover" class="view-section is-active" aria-label="Discover events">
+    <section id="view-discover" class="view-section" aria-label="Discover events">
       <div class="hero-banner">
         <div class="hero-content">
           <p id="hero-eyebrow" class="hero-eyebrow">Exploring events across</p>
@@ -234,34 +210,81 @@
       </main>
     </section>
 
-    <!-- VIEW 2: CONVERSATIONAL AI CHAT (Matches Image 1) -->
-    <section id="view-chat" class="view-section" aria-label="AskPG AI Chat">
+    <!-- ASK AI HOME AND CONVERSATION -->
+    <section id="view-chat" class="view-section is-active" aria-label="AskPG AI Chat">
+      <button id="history-toggle" class="icon-btn" type="button" popovertarget="chat-history"
+        aria-label="Chat history" aria-controls="chat-history" title="Chat history">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="3.5" />
+          <path d="M9 4v16" />
+        </svg>
+      </button>
+      <aside id="chat-history" popover="auto" aria-labelledby="history-heading">
+        <div class="history-header">
+          <button class="icon-btn" type="button" popovertarget="chat-history" popovertargetaction="hide"
+            aria-label="Close history" title="Close history">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+              <path d="m6 6 12 12M6 18 18 6" />
+            </svg>
+          </button>
+          <h2 id="history-heading">Chat history</h2>
+        </div>
+        <button id="history-new-chat" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M5 12h14M12 5v14" />
+          </svg>
+          New chat
+        </button>
+        <div id="history-list"></div>
+        <div id="history-empty">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 11a9 9 0 1 1 2.5 7.3M3 5v6h6M12 7v5l3 2" />
+          </svg>
+          <strong>No chats yet</strong>
+          <p>Ask a question to start your first chat.</p>
+        </div>
+        <p id="history-storage"></p>
+        <template id="history-item">
+          <div class="history-item">
+            <button type="button" class="history-open">
+              <span class="history-title" dir="auto"></span>
+              <time></time>
+            </button>
+            <button type="button" class="icon-btn history-delete" title="Delete chat">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7" />
+              </svg>
+            </button>
+          </div>
+        </template>
+      </aside>
       <div class="chat-shell">
         <div class="chat-toolbar">
           <button id="chat-back-btn" class="chat-back-btn" type="button">
-            ← Back to Discover
+            Browse events
           </button>
           <button id="new-chat-btn" class="new-chat-btn" type="button">
             + New chat
           </button>
         </div>
 
-        <main id="chat-feed" class="chat-feed" aria-live="polite"></main>
+        <main id="chat-feed" class="chat-feed" aria-live="polite" hidden></main>
 
         <div class="chat-footer-wrap">
-          <div class="quick-followups" aria-label="Quick follow-ups">
-            <button class="followup-chip" data-prompt="Show events closer to me with the best ticket prices" type="button">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-              Closer to me
-            </button>
-            <button class="followup-chip" data-prompt="Show free events happening this weekend" type="button">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg>
-              Free events
-            </button>
-          </div>
-
+          <h1 class="chat-wordmark">Ask<span>PG</span></h1>
           <form id="chat-form" class="chat-input-bar" autocomplete="off">
             <div class="input-box">
+              <label class="search-icon" for="chat-input" aria-label="Search events or ask a question">
+                <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/>
+                </svg>
+              </label>
+              <textarea
+                id="chat-input"
+                rows="1"
+                placeholder="Ask anything"
+                aria-label="Search events or ask a question"
+              ></textarea>
               <button id="mic-button" class="mic-button" type="button" aria-label="Voice input" title="Voice input">
                 <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
@@ -270,14 +293,8 @@
                   <line x1="8" y1="23" x2="16" y2="23" />
                 </svg>
               </button>
-              <span class="input-divider" aria-hidden="true"></span>
-              <textarea
-                id="chat-input"
-                rows="1"
-                placeholder="Ask a follow-up..."
-                aria-label="Message input"
-              ></textarea>
               <button id="send-button" type="submit" aria-label="Send message" disabled>
+                <span class="search-submit">✦ Ask AI</span>
                 <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
                   <path
                     fill="currentColor"
@@ -287,6 +304,17 @@
               </button>
             </div>
           </form>
+          <div class="quick-followups" aria-label="Suggested searches">
+            <button class="followup-chip" data-prompt="Show events closer to me with the best ticket prices" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+              Closer to me
+            </button>
+            <button class="followup-chip" data-prompt="Show free events happening this weekend" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg>
+              Free events
+            </button>
+            <button id="resume-chat-btn" class="followup-chip" type="button">Resume chat</button>
+          </div>
         </div>
       </div>
     </section>
@@ -303,6 +331,13 @@
         <div id="saved-list" class="timeline-list"></div>
       </main>
     </section>
+
+    <footer id="photo-credit" aria-label="Background photo credits" hidden>
+      <a id="photo-source" target="_blank" rel="noopener noreferrer"></a>
+      by <span id="photo-author"></span> · Wikimedia Commons ·
+      <a id="photo-license" target="_blank" rel="noopener noreferrer"></a> ·
+      Cropped and converted to WebP.
+    </footer>
   </div>
 
   <!-- Filters Modal (Date, Time, Interests, Price) -->
@@ -425,6 +460,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js"></script>
-  <script src="static/app.js"></script>
+  <script src="static/app.js?v=history-1"></script>
 </body>
 </html>
