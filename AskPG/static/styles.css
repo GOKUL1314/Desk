@@ -249,8 +249,22 @@ textarea {
 .brand-name {
   font-size: 1.32rem;
   font-weight: 800;
-  letter-spacing: -0.03em;
+  white-space: nowrap;
   color: var(--text-primary);
+}
+
+.brand-initial {
+  color: #1d1c1c;
+}
+
+:root[data-theme="dark"] .brand-initial {
+  -webkit-text-stroke: clamp(1px, 0.025em, 2px) #e5e7eb;
+  paint-order: stroke fill;
+}
+
+.brand-lower {
+  font-size: 0.55em;
+  letter-spacing: -0.025em;
 }
 
 .nav-tabs {
@@ -1108,14 +1122,13 @@ textarea {
 
 /* ==================== ASK AI ==================== */
 
-/* Only the centered home search has a history control. */
+/* Home and active conversations share the same History button. */
 #view-chat {
   position: relative;
   --history-width: min(304px, 88vw);
 }
 
 #history-toggle {
-  display: none;
   position: absolute;
   left: 14px;
   top: 14px;
@@ -1127,10 +1140,6 @@ textarea {
   height: 40px;
   border-radius: 11px;
   color: var(--text-secondary);
-}
-
-#view-chat:has(.chat-feed[hidden]) #history-toggle {
-  display: inline-flex;
 }
 
 .history-header .icon-btn:hover,
@@ -1318,7 +1327,15 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 20px 6px;
+  min-height: 60px;
+  padding: 14px 20px 6px;
+}
+
+@media (max-width: 768px) {
+  .chat-toolbar {
+    /* Leave room for the 40px History button and its left inset. */
+    padding-left: 64px;
+  }
 }
 
 .chat-back-btn,
@@ -1854,11 +1871,15 @@ textarea {
   font-size: clamp(4rem, 10vw, 5.6rem);
   font-weight: 700;
   line-height: 1.1;
-  letter-spacing: -0.045em;
+  white-space: nowrap;
   text-align: center;
 }
 
-.chat-wordmark span {
+.chat-wordmark .brand-lower {
+  font-size: 0.45em;
+}
+
+.wordmark-info {
   color: var(--accent);
   background: var(--wordmark-gradient);
   background-clip: text;

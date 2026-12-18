@@ -1853,7 +1853,7 @@
     }
   });
 
-  /* ==================== HOME CHAT HISTORY ==================== */
+  /* ==================== CHAT HISTORY ==================== */
   function loadHistory() {
     try {
       const chats = JSON.parse(localStorage.getItem(historyKey) || "[]");
@@ -1961,6 +1961,7 @@
 
   function resetConversation() {
     currentChat = { id: createSessionId(), messages: [] };
+    chatFeed.hidden = true;
     chatFeed.replaceChildren();
     chatInput.value = "";
     resizeInput();
@@ -2304,12 +2305,14 @@
     if (recentChats.includes(chat)) recordMessage(chat, "bot", reply, isError, events);
     if (chat === currentChat) {
       updateSendState();
-      if (!chatFeed.hidden && views.chat.classList.contains("is-active")) chatInput.focus();
+      if (!chatFeed.hidden && views.chat.classList.contains("is-active") && !historyPanel.matches(":popover-open")) {
+        chatInput.focus();
+      }
     }
   }
 
   newChatBtn.addEventListener("click", startNewChat);
-  resumeChatBtn.addEventListener("click", () => openChat(currentChat));
+  resumeChatBtn?.addEventListener("click", () => openChat(currentChat));
 
   followupChips.forEach((chip) => {
     chip.addEventListener("click", () => {
